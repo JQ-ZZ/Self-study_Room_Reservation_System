@@ -7,7 +7,9 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
 
 from .config import Settings
 from .db import make_engine, make_session_factory
@@ -28,13 +30,23 @@ def create_app(settings: Settings | None = None, m1_client: M1Client | None = No
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         engine = make_engine(settings.database_url)
+        if settings.common_base_url and any(
+            len(token) < 32 for token in (settings.m1_service_token, settings.common_service_token)
+        ):
+            raise RuntimeError("统一模式需要 M1 和公共服务的独立凭据")
         if settings.auto_create_tables:
             Base.metadata.create_all(engine)
+        else:
+            with engine.connect() as connection:
+                revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
+                if revision != "0002_common_events":
+                    raise RuntimeError("请先执行 alembic upgrade head")
         session_factory = make_session_factory(engine)
         client = m1_client or M1Client(
             settings.m1_base_url,
             settings.m1_timeout_seconds,
             settings.m1_demo_user,
+            service_token=settings.m1_service_token,
         )
 
         app.state.settings = settings
@@ -71,6 +83,13 @@ def create_app(settings: Settings | None = None, m1_client: M1Client | None = No
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def unified_entry(request, call_next):
+        if settings.common_base_url and request.url.path.startswith("/demo"):
+            if not request.headers.get("authorization"):
+                return RedirectResponse(settings.common_base_url)
+        return await call_next(request)
 
     for module in (auth, rooms, applications, ops, meta):
         app.include_router(module.router, prefix="/api/v1")

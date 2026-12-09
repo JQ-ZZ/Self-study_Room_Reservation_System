@@ -157,7 +157,7 @@
 </head>
 <body>
 <header>
-  <h1>M2 整教室预约与审批 · 演示原型</h1>
+  <h1>栖学 · 教室预约与审批</h1>
   <div class="sub">两级审批 · 冲突检查 · 超时自动撤销 · M2 → M1 状态写回与失败重试</div>
   <div class="chips">
     <span class="chip"><span class="dot ok" id="dot-m2"></span>M2 服务</span>
@@ -184,6 +184,7 @@
 <div class="toast" id="toast"></div>
 
 <script>
+const integrated = location.pathname.startsWith("/m2/");
 const state = {
   token: localStorage.getItem("m2_token") || "",
   user: JSON.parse(localStorage.getItem("m2_user") || "null"),
@@ -239,8 +240,9 @@ function toast(msg, isErr = false) {
 
 async function api(path, options = {}) {
   const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
-  if (state.token) headers.Authorization = `Bearer ${state.token}`;
-  const resp = await fetch(path, { ...options, headers });
+  if (state.token && !integrated) headers.Authorization = `Bearer ${state.token}`;
+  const resp = await fetch((integrated ? "/m2" : "") + path, { ...options, headers });
+  if (resp.status === 401 && integrated) { location.href = "/"; throw new Error("请重新登录"); }
   if (resp.status === 204) return null;
   let data = null;
   try { data = await resp.json(); } catch (e) { data = null; }
@@ -269,6 +271,7 @@ async function login(username) {
 }
 
 async function logout() {
+  if(integrated){await fetch("/api/auth/logout",{method:"POST"});location.href="/";return;}
   state.token = ""; state.user = null;
   localStorage.removeItem("m2_token"); localStorage.removeItem("m2_user");
   render();
@@ -282,12 +285,19 @@ function canApprove() { return hasRole("approver_l1", "approver_l2", "admin"); }
 function availableTabs() {
   const tabs = [{ id: "applicant", label: "提交申请 / 我的申请" }];
   if (canApprove()) tabs.push({ id: "approver", label: "待审批" });
-  if (isAdmin()) tabs.push({ id: "ops", label: "运维台（演示）" });
-  tabs.push({ id: "design", label: "设计说明" });
+  if (isAdmin()) tabs.push({ id: "ops", label: "同步状态" });
+  if(!integrated) tabs.push({ id: "design", label: "设计说明" });
   return tabs;
 }
 
 function renderLoginBar() {
+  if(integrated){
+    document.querySelector('.loginbar .label').textContent='当前账号';
+    document.getElementById('login-users').innerHTML='<a href="/">统一工作台</a> · <a href="/m1/">座位预约</a> · <a href="/?page=notifications">通知</a>';
+    document.getElementById('who').textContent=state.user?.name || '';
+    return;
+  }
+
   document.getElementById("login-users").innerHTML = USERS.map(u =>
     `<button class="userbtn ${state.user && state.user.id === u.id ? "active" : ""}" data-action="login" data-user="${u.id}">${esc(u.label)}</button>`
   ).join("");
@@ -352,7 +362,7 @@ async function renderApplicant() {
   const user = state.user;
   if (!user) { view.innerHTML = `<div class="card"><div class="empty">请先选择演示身份登录。</div></div>`; return; }
   if (!canApply()) {
-    view.innerHTML = `<div class="card"><div class="empty">当前角色（${esc(user.roles.join(", "))}）没有提交申请的权限。<br>请切换到 李同学 / 王同学 / 陈老师。</div></div>`;
+    view.innerHTML = `<div class="card"><div class="empty">当前角色（${esc(user.roles.join(", "))}）没有提交申请的权限。<br>请使用具有申请权限的账号。</div></div>`;
     return;
   }
   const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1); tomorrow.setHours(14, 0, 0, 0);
@@ -454,7 +464,7 @@ async function renderOps() {
       ${demoControls ? `<label class="toggle"><input type="checkbox" id="chk-fail" ${fail ? "checked" : ""} /> 模拟 M1 座位写回接口不可用（503）</label>` : `<div class="warnbox">当前连接的是 A 的真实 M1，没有故障注入/重置接口；同步重试仍可演示。</div>`}
       <div class="actions" style="flex-wrap:wrap">
         <button class="btn ghost" data-action="run-sweep">立即执行超时扫描 + 重试</button>
-        <button class="btn ghost" data-action="m1-personal-booking">在 M1 制造个人预约（演示冲突）</button>
+        ${!integrated ? '<button class="btn ghost" data-action="m1-personal-booking">在 M1 制造个人预约（演示冲突）</button>' : ""}
         ${demoControls ? '<button class="btn ghost" data-action="m1-reset">重置 M1 占用数据</button>' : ""}
         <button class="btn ghost" data-action="refresh">刷新</button>
       </div>
@@ -706,7 +716,8 @@ document.getElementById("modal-mask").addEventListener("click", (ev) => {
   if (wantedTab) state.tab = wantedTab;
 
   await refreshRuntime();
-  if (wantedUser) {
+  if(integrated){state.user=await api("/api/v1/auth/me");state.token="";}
+  else if (wantedUser) {
     try {
       const payload = await api("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ username: wantedUser }) });
       saveAuth(payload);

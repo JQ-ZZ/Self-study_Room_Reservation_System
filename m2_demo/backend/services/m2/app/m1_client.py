@@ -54,6 +54,7 @@ class M1Client:
         timeout: float = 3.0,
         demo_user: str = "admin",
         transport: httpx.BaseTransport | None = None,
+        service_token: str = "",
     ):
         self.base_url = base_url.rstrip("/")
         self.demo_user = demo_user
@@ -61,7 +62,7 @@ class M1Client:
             base_url=self.base_url,
             timeout=timeout,
             transport=transport,
-            headers={"X-Demo-User": demo_user},
+            headers={"Authorization": f"Bearer {service_token}"} if service_token else {"X-Demo-User": demo_user},
             # 服务间调用不应走 shell 里的 HTTP(S)_PROXY；本机 socks 代理会让 httpx 直接报错。
             trust_env=False,
         )

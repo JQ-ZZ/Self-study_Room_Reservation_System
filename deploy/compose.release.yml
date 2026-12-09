@@ -1,0 +1,41 @@
+services:
+  m1:
+    image: selfstudy-m1:${RELEASE_SHA:?缺少发布版本}
+    environment:
+      GIT_SHA: ${RELEASE_SHA}
+      M1_DB: /data/m1.sqlite3
+      COMMON_BASE_URL: http://m3:8001
+      M1_SERVICE_TOKEN_M2: ${M1_SERVICE_TOKEN_M2:?缺少凭据}
+      M1_SERVICE_TOKEN_M3: ${M1_SERVICE_TOKEN_M3:?缺少凭据}
+      M1_COMMON_SERVICE_TOKEN: ${M1_COMMON_SERVICE_TOKEN:?缺少凭据}
+      M1_CODE_KEY: ${M1_CODE_KEY:?缺少凭据}
+    volumes: ["${DATA_ROOT:?缺少数据目录}/m1:/data"]
+    restart: unless-stopped
+  m2:
+    image: selfstudy-m2:${RELEASE_SHA:?缺少发布版本}
+    environment:
+      GIT_SHA: ${RELEASE_SHA}
+      M2_DATABASE_URL: sqlite:////data/m2.sqlite3
+      M2_M1_BASE_URL: http://m1:8000
+      COMMON_BASE_URL: http://m3:8001
+      M1_SERVICE_TOKEN_M2: ${M1_SERVICE_TOKEN_M2:?缺少凭据}
+      M2_COMMON_SERVICE_TOKEN: ${M2_COMMON_SERVICE_TOKEN:?缺少凭据}
+      M2_DEMO_MODE: "false"
+      M2_AUTO_CREATE_TABLES: "false"
+      M2_APPROVAL_TIMEOUT_SECONDS: "86400"
+    volumes: ["${DATA_ROOT}/m2:/data"]
+    restart: unless-stopped
+  m3:
+    image: selfstudy-m3:${RELEASE_SHA:?缺少发布版本}
+    environment:
+      GIT_SHA: ${RELEASE_SHA}
+      M3_DATABASE_URL: sqlite:////data/m3.sqlite3
+      M3_M1_BASE_URL: http://m1:8000
+      M3_M2_BASE_URL: http://m2:8080
+      M3_M1_MODE: service
+      M3_M1_SERVICE_TOKEN: ${M1_SERVICE_TOKEN_M3:?缺少凭据}
+      M3_SERVICE_TOKEN_M1: ${M1_COMMON_SERVICE_TOKEN:?缺少凭据}
+      M3_SERVICE_TOKEN_M2: ${M2_COMMON_SERVICE_TOKEN:?缺少凭据}
+    ports: ["127.0.0.1:${APP_PORT:?缺少入口端口}:8001"]
+    volumes: ["${DATA_ROOT}/m3:/data"]
+    restart: unless-stopped

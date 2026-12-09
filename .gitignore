@@ -1,6 +1,11 @@
 __pycache__/
 .pytest_cache/
 .venv/
+.venv-m2/
+.integration/
+.runtime/
+.release/
+deployment-result.json
 *.sqlite3
 *.sqlite3-*
 *.log

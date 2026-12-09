@@ -5,7 +5,7 @@ from fastapi import HTTPException
 
 class CommonClient:
     def __init__(self, base_url, service_token, client=None):
-        self.client = client or httpx.Client(base_url=base_url, timeout=5)
+        self.client = client or httpx.Client(base_url=base_url, timeout=5, trust_env=False)
         self.service_token = service_token
         self.owned = client is None
 

@@ -1,0 +1,64 @@
+name: selfstudy-system
+services:
+  m1:
+    build:
+      context: .
+      target: m1
+    environment:
+      M1_DB: /data/m1.sqlite3
+      COMMON_BASE_URL: http://m3:8001
+      M1_SERVICE_TOKEN_M2: ${M1_SERVICE_TOKEN_M2:?请先生成容器配置}
+      M1_SERVICE_TOKEN_M3: ${M1_SERVICE_TOKEN_M3:?请先生成容器配置}
+      M1_COMMON_SERVICE_TOKEN: ${M1_COMMON_SERVICE_TOKEN:?请先生成容器配置}
+      M1_CODE_KEY: ${M1_CODE_KEY:?请先生成容器配置}
+    volumes: [m1-data:/data]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/openapi.json')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  m2:
+    build:
+      context: .
+      target: m2
+    environment:
+      M2_DATABASE_URL: sqlite:////data/m2.sqlite3
+      M2_M1_BASE_URL: http://m1:8000
+      COMMON_BASE_URL: http://m3:8001
+      M1_SERVICE_TOKEN_M2: ${M1_SERVICE_TOKEN_M2:?请先生成容器配置}
+      M2_COMMON_SERVICE_TOKEN: ${M2_COMMON_SERVICE_TOKEN:?请先生成容器配置}
+      M2_DEMO_MODE: "false"
+      M2_AUTO_CREATE_TABLES: "false"
+      M2_APPROVAL_TIMEOUT_SECONDS: "86400"
+    volumes: [m2-data:/data]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  m3:
+    build:
+      context: .
+      target: m3
+    environment:
+      M3_DATABASE_URL: sqlite:////data/m3.sqlite3
+      M3_M1_BASE_URL: http://m1:8000
+      M3_M2_BASE_URL: http://m2:8080
+      M3_M1_MODE: service
+      M3_M1_SERVICE_TOKEN: ${M1_SERVICE_TOKEN_M3:?请先生成容器配置}
+      M3_SERVICE_TOKEN_M1: ${M1_COMMON_SERVICE_TOKEN:?请先生成容器配置}
+      M3_SERVICE_TOKEN_M2: ${M2_COMMON_SERVICE_TOKEN:?请先生成容器配置}
+    ports: ["127.0.0.1:8001:8001"]
+    volumes: [m3-data:/data]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+volumes:
+  m1-data:
+  m2-data:
+  m3-data:

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import jwt
 from fastapi import HTTPException, Request
 
@@ -48,6 +49,17 @@ def get_current_user(request: Request) -> CurrentUser:
     if not header.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="未登录")
     token = header.removeprefix("Bearer ").strip()
+    if settings.common_base_url:
+        try:
+            with httpx.Client(timeout=5, trust_env=False) as client:
+                response = client.get(settings.common_base_url + "/api/auth/me", headers={"Authorization": header})
+        except httpx.TransportError as exc:
+            raise HTTPException(503, "公共认证服务暂不可用") from exc
+        if response.status_code != 200:
+            raise HTTPException(401 if response.status_code == 401 else 503, "统一会话失效或认证服务不可用")
+        user = response.json()
+        role = "approver_l1" if user["role"] == "approver" else user["role"]
+        return CurrentUser(id=user["id"], name=user["display_name"], roles=[role])
     try:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
     except jwt.PyJWTError as exc:

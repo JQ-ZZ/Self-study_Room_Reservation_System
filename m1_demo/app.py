@@ -8,8 +8,10 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Header
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Header, Request
+from fastapi.responses import FileResponse, RedirectResponse
+from m1_demo.integration import authenticate, principal, unified, service_scope, drain_events
+from m1_demo.migrations import migrate
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -17,7 +19,7 @@ ROOT = Path(__file__).parent
 DB = os.getenv('M1_DB', str(ROOT / 'demo.sqlite3'))
 TZ = timezone(timedelta(hours=8))
 OFFSET = timedelta()
-CODE_KEY = secrets.token_bytes(32)
+CODE_KEY = os.getenv('M1_CODE_KEY', '').encode() or secrets.token_bytes(32)
 
 def now():
     return (datetime.now(TZ) + OFFSET).replace(tzinfo=None, microsecond=0)
@@ -29,6 +31,7 @@ def stamp(t):
 def db(write=False):
     c = sqlite3.connect(DB, timeout=15)
     c.row_factory = sqlite3.Row
+    c.create_function('current_actor', 0, lambda: (principal.get() or {}).get('id', 'system'))
     c.execute('PRAGMA foreign_keys=ON')
     try:
         if write:
@@ -42,16 +45,8 @@ def db(write=False):
         c.close()
 
 def init():
+    migrate(DB)
     with db(True) as c:
-        c.executescript('''
-        CREATE TABLE IF NOT EXISTS rooms(id INTEGER PRIMARY KEY, name TEXT NOT NULL, area TEXT NOT NULL, opens INTEGER NOT NULL, closes INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1);
-        CREATE TABLE IF NOT EXISTS seats(id INTEGER PRIMARY KEY, room_id INTEGER NOT NULL REFERENCES rooms(id), label TEXT NOT NULL, outlet INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, UNIQUE(room_id,label));
-        CREATE TABLE IF NOT EXISTS reservations(id INTEGER PRIMARY KEY, user TEXT NOT NULL, seat_id INTEGER NOT NULL REFERENCES seats(id), start TEXT NOT NULL, end TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'reserved', created TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS restrictions(id INTEGER PRIMARY KEY, source TEXT NOT NULL, external_id TEXT NOT NULL, room_id INTEGER NOT NULL REFERENCES rooms(id), start TEXT NOT NULL, end TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, UNIQUE(source,external_id));
-        CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, user TEXT NOT NULL, reservation_id INTEGER NOT NULL REFERENCES reservations(id), kind TEXT NOT NULL, text TEXT NOT NULL, created TEXT NOT NULL, UNIQUE(reservation_id,kind));
-        CREATE INDEX IF NOT EXISTS reservation_overlap ON reservations(seat_id,start,end,status);
-        PRAGMA user_version=1;
-        ''')
         if not c.execute('SELECT 1 FROM rooms').fetchone():
             for rid, name, area in [(1,'明德楼 201','安静区'),(2,'明德楼 202','靠窗区'),(3,'图书馆 301','研读区')]:
                 c.execute('INSERT INTO rooms VALUES(?,?,?,?,?,1)',(rid,name,area,8,23))
@@ -62,11 +57,19 @@ def fail(code, text):
     raise HTTPException(code,text)
 
 def identity(x_demo_user: str = Header(default='student-a')):
+    actor = principal.get()
+    if unified():
+        if not actor: fail(401, '请先登录')
+        return actor['id']
     if x_demo_user not in ('student-a','student-b','admin'):
         fail(401,'未知演示身份')
     return x_demo_user
 
 def admin(user):
+    if unified():
+        actor = principal.get() or {}
+        if actor.get('role') not in ('admin', 'service'): fail(403, '需要管理员权限')
+        return
     if identity(user) != 'admin':
         fail(403,'需要管理员身份')
 
@@ -117,10 +120,13 @@ def tick():
 async def scheduler():
     while True:
         await asyncio.to_thread(tick)
+        await asyncio.to_thread(drain_events, db)
         await asyncio.sleep(2)
 
 @asynccontextmanager
 async def lifespan(app):
+    if unified() and any(len(os.getenv(k, '')) < 32 for k in ('M1_SERVICE_TOKEN_M2', 'M1_SERVICE_TOKEN_M3', 'M1_COMMON_SERVICE_TOKEN', 'M1_CODE_KEY')):
+        raise RuntimeError('统一模式需要独立服务凭据及持久化签到密钥（至少32字符）')
     init()
     task=asyncio.create_task(scheduler())
     yield
@@ -129,23 +135,32 @@ async def lifespan(app):
     except asyncio.CancelledError: pass
 
 app=FastAPI(title='M1 自习座位预约 Demo',lifespan=lifespan)
+app.middleware('http')(authenticate)
+@app.get('/version')
+def version():
+    return {'service': 'm1', 'git_sha': os.getenv('GIT_SHA', 'dev')}
+
 app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')
 
 @app.get('/')
-def page(): return FileResponse(ROOT/'static/index.html')
+def page(request: Request):
+    if unified() and not request.headers.get('authorization'):
+        return RedirectResponse(os.environ['COMMON_BASE_URL'])
+    return FileResponse(ROOT/'static/index.html')
 
 @app.get('/api/meta')
 def meta():
     with db() as c:
-        return {'now':stamp(now()),'rooms':[dict(r) for r in c.execute('SELECT * FROM rooms')], 'demo':True}
+        return {'now':stamp(now()),'rooms':[dict(r) for r in c.execute('SELECT * FROM rooms')], 'demo':not unified(), 'user':principal.get()}
 
 @app.get('/api/seats')
-def seats(start:str,end:str,room_id:int=0,outlet:bool=False):
+def seats(start:str,end:str,room_id:int=0,outlet:bool=False,area:str=''):
     start,end,a,b=interval(start,end)
     with db() as c:
         rows=c.execute('SELECT s.*,r.active room_active,r.name room,r.area,r.opens,r.closes FROM seats s JOIN rooms r ON s.room_id=r.id WHERE (?=0 OR r.id=?) AND (?=0 OR s.outlet=1)',(room_id,room_id,int(outlet))).fetchall()
         result=[]
         for s in rows:
+            if area and s['area'] != area: continue
             reasons=sources(c,s,start,end)
             if a.date()!=b.date() or a.hour<s['opens'] or b.hour>s['closes'] or (b.hour==s['closes'] and (b.minute or b.second)):
                 reasons.append('非开放时间')
@@ -231,6 +246,7 @@ class Restriction(BaseModel):
 
 @app.post('/api/integrations/restrictions')
 def restrict(p:Restriction,x_demo_user:str=Header(default='')):
+    service_scope(p.source)
     admin(x_demo_user)
     start,end,_,_=interval(p.start,p.end)
     with db(True) as c:
@@ -246,6 +262,7 @@ def restrict(p:Restriction,x_demo_user:str=Header(default='')):
 
 @app.delete('/api/integrations/restrictions/{source}/{external_id}')
 def release(source:str,external_id:str,x_demo_user:str=Header(default='')):
+    service_scope(source)
     admin(x_demo_user)
     with db(True) as c:
         c.execute('UPDATE restrictions SET active=0 WHERE source=? AND external_id=?',(source,external_id))
@@ -317,6 +334,7 @@ class Advance(BaseModel): minutes:int=Field(ge=0,le=10080)
 @app.post('/api/demo/advance')
 def advance(p:Advance,x_demo_user:str=Header(default='')):
     global OFFSET
+    if unified(): fail(403, '统一环境不允许修改全局时钟')
     admin(x_demo_user)
     OFFSET+=timedelta(minutes=p.minutes)
     tick()

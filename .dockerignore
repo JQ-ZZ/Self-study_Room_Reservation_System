@@ -1,0 +1,13 @@
+.git
+.venv*
+.runtime
+.release
+.integration
+**/__pycache__
+**/.pytest_cache
+**/*.sqlite3*
+**/*.db
+**/*.log
+**/.env
+docs
+.vscode

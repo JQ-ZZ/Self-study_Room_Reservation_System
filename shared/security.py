@@ -9,13 +9,15 @@ from sqlalchemy import select
 from shared.models import Session, User
 
 PERMISSIONS = {
-    'student': ['tickets:create', 'tickets:own', 'notifications:own', 'm1:book'],
-    'approver': ['tickets:create', 'tickets:own', 'notifications:own', 'm1:book', 'm2:apply', 'm2:approve'],
+    'student': ['tickets:create', 'tickets:own', 'notifications:own', 'm1:book', 'm2:apply'],
+    'approver': ['tickets:create', 'tickets:own', 'notifications:own', 'm1:book', 'm2:approve'],
     'technician': ['tickets:assigned', 'tickets:repair', 'notifications:own'],
     'admin': ['tickets:create', 'tickets:all', 'tickets:assign', 'tickets:accept',
               'tickets:retry', 'users:manage', 'audit:read', 'notifications:own',
               'm1:book', 'm1:manage', 'm2:apply', 'm2:approve'],
 }
+for role in ('approver_l1', 'approver_l2'):
+    PERMISSIONS[role] = ['tickets:create', 'tickets:own', 'notifications:own', 'm1:book', 'm2:approve']
 
 
 def hash_password(password):
@@ -48,6 +50,8 @@ def user_view(user):
 
 
 def current_user(request: Request, authorization: str = Header(default='')):
+    if not authorization and request.cookies.get('space_session'):
+        authorization = 'Bearer ' + request.cookies['space_session']
     scheme, _, token = authorization.partition(' ')
     if scheme.lower() != 'bearer' or not token or len(token) > 256:
         raise HTTPException(401, '请先登录', headers={'WWW-Authenticate': 'Bearer'})

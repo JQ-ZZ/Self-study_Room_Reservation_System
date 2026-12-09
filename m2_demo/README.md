@@ -17,18 +17,20 @@
 
 ## 快速运行
 
-前置 Docker + Compose，在**仓库根目录**执行：
+前置 Docker + Compose。**M2 独立演示**（postgres + `m1_mock` + m2，不依赖其他模块），在仓库根目录执行：
 
 ```bash
 cd m2_demo/deploy
 docker compose up -d --build
 cd ..
-python3 scripts/smoke.py
+python3 m2_demo/scripts/smoke.py
 ```
 
 - 演示页 <http://localhost:8080/demo/>，Swagger <http://localhost:8080/docs>
 - M1 模拟服务 <http://localhost:8081/docs>，PostgreSQL `localhost:15432`（app/app，库 `m2_db`）
 - 停止并清空数据（仓库根目录）：`cd m2_demo/deploy && docker compose down -v`
+
+**全项目三模块**用根目录 `compose.yml`（m1 / m2 / m3 真实服务），入口与初始化见仓库根 `启动步骤.txt`。
 
 不用 Docker：
 
@@ -117,8 +119,8 @@ M1↔M2 双向契约见 [`docs/api/m1-m2-contract.md`](docs/api/m1-m2-contract.m
 
 **C 需确认 8 项**，其中两条是业务口径而非技术问题：
 
-- **C-01** 认证归属：公共层用 Bearer 会话令牌（服务端存摘要、每次查库），M2 自带 JWT（角色烧在令牌里、8 小时才刷新）。这决定前端拿谁的令牌。
-- **C-03** **学生能否申请整教室**：公共层 `student` 权限里没有 `m2:apply`，但 M2 当前允许学生申请。接入后学生将无法提交，需 B 与 C 一起定口径。
+- **C-01** 认证归属：公共层用 Bearer 会话令牌（服务端存摘要、每次查库），M2 自带 JWT（角色烧在令牌里、8 小时才刷新）。PR #7 已按「适配层双模式」落地：配了 `COMMON_BASE_URL` 走公共层，否则回退自带 JWT。
+- **C-03** **学生能否申请整教室**：公共层 `student` 权限现已包含 `m2:apply`，与 M2 允许学生申请一致，该冲突已消除。
 
 **B 已决定 8 项**（B-01～B-08）：演示接口统一受 `M2_DEMO_MODE` 门控、新增 `M2_CORS_ORIGINS`、`ApplicationOut` 补 `updated_at`、`SweepResult` 补 `skipped`，其中 5 项排期 v1.1、2 项转 A 会签。
 
@@ -127,7 +129,7 @@ M1↔M2 双向契约见 [`docs/api/m1-m2-contract.md`](docs/api/m1-m2-contract.m
 ```bash
 cd m2_demo/backend/services/m2
 ../../../.venv/bin/ruff check .
-../../../.venv/bin/pytest                 # 25 passed
+../../../.venv/bin/pytest                 # 24 passed
 M2_DATABASE_URL=sqlite:////tmp/m2_empty.db ../../../.venv/bin/alembic upgrade head
 M2_DATABASE_URL=sqlite:////tmp/m2_empty.db ../../../.venv/bin/alembic check
 ```
@@ -136,31 +138,35 @@ M2_DATABASE_URL=sqlite:////tmp/m2_empty.db ../../../.venv/bin/alembic check
 
 ## 与公共层的联调
 
-公共层（`shared/`）已随 PR #2 合入，接口是现成的：
+公共层（`shared/`）随 PR #2 合入，M2 侧接入在 PR #7 完成。当前状态：
 
-| 能力 | 公共层已提供 | M2 当前 | 待办（B） |
+| 能力 | 公共层提供 | M2 当前 | 状态 |
 |---|---|---|---|
-| 认证 | `POST /api/auth/login` 发 Bearer 会话令牌，`GET /api/auth/me` 校验，服务端存令牌摘要 | 自带本地 JWT + 演示账号，不校验密码 | 改为调用公共层校验，去掉本地演示身份 |
-| RBAC | 四角色 `student/approver/technician/admin`，权限含 `m2:apply`、`m2:approve` | 演示 `approver_l1` / `approver_l2` 两级 | 两级区分放在 M2 的审批步骤里判定，不新增公共角色 |
-| 通知 | `POST /api/integrations/notifications`，`X-Service-Token`，按 `event_id` 幂等 | 未接入 | 审批结果、驳回、超时撤销推送站内信 |
-| 审计 | `POST /api/integrations/audit`，同样用服务凭据和幂等键 | 未接入 | 审批、驳回、撤销、人工重试写审计 |
-| 服务间认证 | `service_source` 已识别 `M2` 服务凭据 | 调 M1 仍用 `X-Demo-User: admin` | 和 A 一起把 M1 侧换成服务 token，并统一带 offset 的时间格式 |
+| 认证 | `POST /api/auth/login` 发 Bearer 会话令牌，`GET /api/auth/me` 校验，服务端存令牌摘要 | `auth.py` 适配层：配了 `COMMON_BASE_URL` 就走公共层校验，未配则退回自带 JWT 与演示账号 | 已接入（双模式） |
+| RBAC | 角色含 `student` / `approver` / `approver_l1` / `approver_l2` / `technician` / `admin`，权限含 `m2:apply`、`m2:approve` | 公共层角色原样透传；两级审批的级别由 M2 审批步骤按 `approver_l1` / `approver_l2` 判定 | 已接入 |
+| 通知 | `POST /api/integrations/notifications`，`X-Service-Token`，按 `event_id` 幂等 | `common_events.py`：审批记录插入时同事务写本地 outbox，后台按 `event_id` 幂等投递，失败退避重试 | 已接入 |
+| 审计 | `POST /api/integrations/audit`，同样用服务凭据和幂等键 | 同上，与通知共用一套 outbox | 已接入 |
+| 服务间认证 | `service_source` 已识别 `M2` 服务凭据 | 调 M1 支持 `M1_SERVICE_TOKEN_M2`；未配时仍用 `X-Demo-User: admin` | 部分接入，取决于 A 侧是否启用服务 token |
 
-联调前需要对齐两处差异：公共层用的是**会话令牌、不是 JWT**，M2 走 HTTP 校验即可；公共层只有一个 `approver` 角色，两级审批的级别由 M2 自己的审批步骤决定。
+两点需要知道：适配层保留了自带 JWT 作为回退，因此 24 个用例不依赖公共层即可运行；通知与审计走**本地事务 outbox**，公共层不可用时事件留在待发送状态，不会丢失也不会阻塞审批。
 
 ## 工程化状态
 
+PR #7 已完成全项目工程整合，M2 作为其中一个服务被纳入。以下为 `main` 上的实际状态：
+
 | 项目 | 状态 | 说明 |
 |---|---|---|
-| Alembic 空库迁移 | 已跑通 | `0001_init`，`upgrade head` + `alembic check` 本地通过 |
-| Docker Compose | 已跑通 | postgres + `m1_mock` + m2 三容器，冒烟通过；还不是「一套配置启动完整系统」 |
-| pytest | 已跑通 | 25 passed，本地执行 |
-| CI（lint / 测试 / 空库迁移 / 冒烟） | 未启用 | 4 条 workflow 写在 `m2_demo/.github/workflows/`，Actions 只认仓库根目录；文件内路径也按根目录写，需一并修正 |
-| 测试环境自动部署 | 模板 | 还需 `DEPLOY_ENABLED`、SSH Secrets、服务器预 clone |
-| 生产审批发布 / 回滚 | 模板 | 还需 `production` Environment 的 Required reviewers、`/srv/backup`、版本 tag；仓库目前无任何 tag |
-| 全项目迁移链 / 全项目 Compose | 未完成 | M1 无 Alembic、M2 与 M3 各自一条链；Compose 未纳入真实 M1、M3、前端 |
+| Alembic 空库迁移 | 已跑通 | `0001_init` + `0002_common_events`，`upgrade head` + `alembic check` 通过 |
+| pytest | 已跑通 | 24 个用例（`test_m2_flow` 12、`test_m1_client` 10、`test_unified_events` 2），在 CI 中执行 |
+| CI | 已启用 | 根目录 `.github/workflows/ci.yml`：静态检查与单元回归 → 三模块真实 HTTP 集成 → 关键测试故障注入 → 完整容器构建 → 打包绑定 SHA 的不可变镜像 |
+| 测试环境自动部署 | 已实现 | `main` 推送后 `staging` job 自动调用 `deploy.yml`，经 SSH 部署到 `/opt/self-study-room/staging` 并校验版本与迁移 |
+| 生产审批发布 | 已实现 | `production` 环境配置 Required reviewers 且 `can_admins_bypass=false`；`deploy.yml` 的 `guard` job 用 API 断言强制校验这两条，未配置则拒绝发布 |
+| 回滚 | 已实现 | `rollback.yml` 走同一套部署链路，按**完整提交 SHA** 选版本；每次部署先备份再切换 |
+| 版本 tag | **未落地** | 仓库目前无任何 tag，发布与回滚以 40 位提交 SHA 定位，尚未满足「从部署版本 tag 找到对应提交」 |
+| 全项目迁移链 | 未统一 | M1 仍无 Alembic；M2 两条（`0001`/`0002`）、M3 一条（`c0001`），三条链未合并为统一版本链 |
+| 全项目 Compose | 已纳入三模块 | 根 `compose.yml` 构建 m1 / m2 / m3 三个真实服务及各自数据卷；前端尚未容器化 |
 
-CI/CD 目前是「配置写好、链路没通」，不是已实现。分支与发布规范见 [`docs/repo-and-ci-plan.md`](docs/repo-and-ci-plan.md)，五份决策记录见 [`docs/adr/`](docs/adr/)。
+分支与发布规范见 [`docs/repo-and-ci-plan.md`](docs/repo-and-ci-plan.md)，五份决策记录见 [`docs/adr/`](docs/adr/)。
 
 ## 目录
 
@@ -173,8 +179,10 @@ m2_demo/
 ├── deploy/compose.yml
 ├── scripts/smoke.py
 ├── docs/              # 需求、ADR、M1↔M2 契约、CI 方案、适配总结
-└── .github/workflows/ # CI 与部署配置，待迁到仓库根目录
+└── deploy/compose.yml # M2 独立演示编排（postgres + m1_mock + m2）
 ```
+
+全项目编排与流水线在**仓库根目录**：`compose.yml`（m1 / m2 / m3 三服务）、`.github/workflows/`（`ci.yml` / `deploy.yml` / `rollback.yml`）、`deploy/`（`remote.py` / `release.py` / `package.py` / `nginx.conf`）、`scripts/`（`integration_check.py` / `system.py`）。
 
 ## 十分钟演示
 

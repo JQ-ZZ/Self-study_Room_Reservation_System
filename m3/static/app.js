@@ -3,7 +3,7 @@
 const state = {token: '', user: null, page: 'tickets', tickets: [], total: 0, offset: 0,
   filter: '', selected: null, rooms: [], users: [], notifications: [], audits: [], modules: [], busy: false};
 const labels = {pending:'待派单', starting:'下架同步中', repairing:'维修中', awaiting_acceptance:'待验收', closing:'恢复同步中', closed:'已关闭'};
-const roles = {student:'学生', approver:'审批人', technician:'维修人员', admin:'管理员'};
+const roles = {student:'学生', approver:'审批人', approver_l1:'一级审批人', approver_l2:'二级审批人', technician:'维修人员', admin:'管理员'};
 const $ = (s) => document.querySelector(s);
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date = value => value ? esc(value.replace('T',' ').slice(0,16)) : '—';
@@ -15,7 +15,7 @@ async function api(path, options={}) {
   const response=await fetch(path,{...options,headers:{'Content-Type':'application/json', ...(state.token?{Authorization:`Bearer ${state.token}`}:{})}});
   const data=await response.json();
   if (!response.ok) {
-    if(response.status===401 && state.token){state.token='';state.user=null;$('#modal').close();render();}
+    if(response.status===401 && state.user){state.token='';state.user=null;$('#modal').close();render();}
     throw new Error(typeof data.detail==='string'?data.detail:'输入无效，请检查必填字段和长度');
   }
   return data;
@@ -30,7 +30,7 @@ function render() {
   if(navElement){
     const section=document.createElement('div'); section.className='module-links';
     section.innerHTML='<div class="eyebrow" style="margin:22px 0 10px">模块入口</div>'+state.modules.map(m=>m.url
-      ?`<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer" title="${esc(m.note)}">${esc(m.name)} ↗</a>`
+      ?`<a href="${esc(m.url)}"  title="${esc(m.note)}">${esc(m.name)} ↗</a>`
       :`<span title="${esc(m.note)}">${esc(m.name)} · 待接入</span>`).join('');
     navElement.append(section);
   }
@@ -41,7 +41,7 @@ function renderContent(){
     const closed=state.tickets.filter(t=>t.state==='closed').length;
     content.innerHTML=`<section class="hero row between wrap"><div><div class="eyebrow">MAINTENANCE / WORKSPACE</div><h1>${state.user.role==='technician'?'我的维修任务':'工单工作台'}</h1><p>看见问题，跟进处理，让空间恢复如常。</p></div>${allowed('tickets:create')?'<button class="primary" data-action="create">＋ 提交报修</button>':''}</section><div class="metrics"><div class="metric"><span>符合筛选的工单</span><b>${state.total}</b><span>按当前账号权限统计</span></div><div class="metric"><span>本页处理中</span><b>${state.tickets.length-closed}</b><span>等待处理与维修跟进</span></div><div class="metric"><span>本页超时升级</span><b>${state.tickets.filter(t=>t.escalated&&t.state!=='closed').length}</b><span>已通知管理员关注</span></div></div><div class="toolbar row between"><div class="row"><h2 style="margin:0">工单记录</h2><select id="state-filter" aria-label="按状态筛选" style="width:auto"><option value="">全部状态</option>${Object.entries(labels).map(([k,v])=>`<option value="${k}" ${state.filter===k?'selected':''}>${v}</option>`).join('')}</select></div><button class="small" data-action="refresh">刷新</button></div><div class="${state.selected?'split':''}"><div><div class="panel"><div class="list-head"><span>报修空间 / 问题</span><span>状态</span><span class="date">提交时间</span><span>操作</span></div>${state.tickets.length?state.tickets.map(t=>`<div class="ticket-row"><div><strong>${esc(t.room_name)}</strong><p class="muted">${esc(t.description.slice(0,45))}${t.description.length>45?'…':''}</p></div><div>${badge(t)}${t.escalated&&t.state!=='closed'?'<br><span class="tag error" style="margin-top:6px">超时升级</span>':''}</div><span class="muted date">${date(t.created)}</span><button class="small" data-ticket="${esc(t.id)}">详情</button></div>`).join(''):'<div class="empty">暂无符合条件的工单。<br>提交报修后，可在这里跟进处理进度。</div>'}</div><div class="row between pager"><button class="small" data-action="prev" ${state.offset===0?'disabled':''}>上一页</button><span class="muted">${state.total?state.offset+1:0}—${Math.min(state.offset+20,state.total)} / ${state.total}</span><button class="small" data-action="next" ${state.offset+20>=state.total?'disabled':''}>下一页</button></div></div>${state.selected?detailView(state.selected):''}</div>`;
   }else if(state.page==='notifications'){
-    content.innerHTML=`<div class="hero"><div class="eyebrow">INBOX</div><h1>站内通知</h1><p>报修、派单和验收的最新进展。显示最近 100 条。</p></div><button data-action="refresh" class="small" style="margin-bottom:18px">刷新</button><div class="panel">${state.notifications.length?state.notifications.map(n=>`<article class="message"><div class="row between"><span class="tag">${esc(n.source)} · ${n.read_at?'已读':'未读'}</span><time class="muted">${date(n.created)}</time></div><p>${esc(n.text)}</p>${!n.read_at?`<button class="small" data-read="${n.id}">标记已读</button>`:''}</article>`).join(''):'<div class="empty">目前没有通知</div>'}</div>`;
+    content.innerHTML=`<div class="hero"><div class="eyebrow">INBOX</div><h1>站内通知</h1><p>座位预约、教室审批和报修工单的最新进展。显示最近 100 条。</p></div><button data-action="refresh" class="small" style="margin-bottom:18px">刷新</button><div class="panel">${state.notifications.length?state.notifications.map(n=>`<article class="message"><div class="row between"><span class="tag">${esc(n.source)} · ${n.read_at?'已读':'未读'}</span><time class="muted">${date(n.created)}</time></div><p>${esc(n.text)}</p>${!n.read_at?`<button class="small" data-read="${n.id}">标记已读</button>`:''}</article>`).join(''):'<div class="empty">目前没有通知</div>'}</div>`;
   }else if(state.page==='users'){
     content.innerHTML=`<div class="hero row between"><div><div class="eyebrow">ACCESS CONTROL</div><h1>用户与权限</h1><p>真实账号登录，按职责分配权限。</p></div><button class="primary" data-action="create-user">添加账号</button></div><div class="panel table-wrap"><table><thead><tr><th>账号</th><th>姓名</th><th>角色</th><th>状态</th><th>管理</th></tr></thead><tbody>${state.users.map(u=>`<tr><td>${esc(u.username)}</td><td>${esc(u.display_name)}</td><td>${roles[u.role]}</td><td>${u.active?'启用':'停用'}</td><td>${u.id!==state.user.id?`<button class="small" data-user="${esc(u.id)}">调整权限</button>`:'当前账号'}</td></tr>`).join('')}</tbody></table></div>`;
   }else{
@@ -116,4 +116,12 @@ document.addEventListener('submit',async e=>{
 });
 // 刷新仅用于展示，超时升级和同步重试由服务端后台任务独立执行。
 setInterval(()=>{if(state.user&&!state.busy&&!$('#modal').open)load().catch(()=>{});},10000);
-render();
+(async()=>{
+  try{
+    state.user=await api('/api/auth/me');
+    state.page=new URLSearchParams(location.search).get('page')==='notifications'?'notifications':'tickets';
+    if(allowed('users:manage'))state.users=await api('/api/users');
+    state.modules=(await api('/api/platform')).modules;
+    render();await load();
+  }catch{state.user=null;render();}
+})();

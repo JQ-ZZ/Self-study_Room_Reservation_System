@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from sqlalchemy import or_
 
+from .common_events import deliver
 from .db import utcnow
 from .m1_client import M1Error
 from .models import (
@@ -77,6 +78,11 @@ def _process_one(rec_id: int, session_factory, settings, m1) -> str | None:
             return None
         try:
             if rec.action == SyncAction.OCCUPY.value:
+                if app.status != ApplicationStatus.APPROVED.value:
+                    rec.status = SyncStatus.SKIPPED.value
+                    rec.last_error = "申请不再有效，禁止重新占用"
+                    db.commit()
+                    return None
                 m1.occupy(
                     application_id=app.id,
                     room_id=app.room_id,
@@ -130,6 +136,7 @@ def run_sweep(session_factory, settings, m1, lock: threading.Lock | None = None)
                 succeeded += 1
             else:
                 failed += 1
+        deliver(session_factory, settings)
         return {
             "expired": expired,
             "sync_attempted": attempted,

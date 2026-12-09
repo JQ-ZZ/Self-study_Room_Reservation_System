@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -21,10 +21,21 @@ def to_iso(value: datetime | None) -> str | None:
 def make_engine(database_url: str):
     kwargs: dict = {"pool_pre_ping": True, "future": True}
     if database_url.startswith("sqlite"):
-        kwargs["connect_args"] = {"check_same_thread": False}
+        kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
         if ":memory:" in database_url:
             kwargs["poolclass"] = StaticPool
-    return create_engine(database_url, **kwargs)
+    engine = create_engine(database_url, **kwargs)
+    if database_url.startswith("sqlite"):
+        @event.listens_for(engine, "connect")
+        def configure_sqlite(connection, record):
+            connection.isolation_level = None
+            connection.execute("PRAGMA foreign_keys=ON")
+
+        @event.listens_for(engine, "begin")
+        def begin_sqlite(connection):
+            # 本地单机数据库也串行化检查与写入，防止并发审批重复通过。
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+    return engine
 
 
 def make_session_factory(engine) -> sessionmaker[Session]:

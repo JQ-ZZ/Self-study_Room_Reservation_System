@@ -13,6 +13,9 @@ class Settings:
     m1_timeout_seconds: float = float(os.getenv("M2_M1_TIMEOUT_SECONDS", "3"))
     # A 的 demo 用 X-Demo-User 模拟管理员；正式版必须换成 C 的公共认证/服务 token。
     m1_demo_user: str = os.getenv("M2_M1_DEMO_USER", "admin")
+    m1_service_token: str = os.getenv("M1_SERVICE_TOKEN_M2", "")
+    common_base_url: str = os.getenv("COMMON_BASE_URL", "")
+    common_service_token: str = os.getenv("M2_COMMON_SERVICE_TOKEN", "")
     jwt_secret: str = os.getenv("M2_JWT_SECRET", "demo-only-secret-change-me")
     jwt_algorithm: str = "HS256"
     token_ttl_hours: int = int(os.getenv("M2_TOKEN_TTL_HOURS", "8"))

@@ -14,6 +14,7 @@ def _to_utc_naive(value: datetime) -> datetime:
 
 class LoginRequest(BaseModel):
     username: str
+    password: str | None = None
 
 
 class UserOut(BaseModel):

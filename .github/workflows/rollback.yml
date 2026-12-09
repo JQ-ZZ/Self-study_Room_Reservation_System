@@ -1,0 +1,25 @@
+name: 人工审批回滚
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 目标环境
+        type: choice
+        options: [staging, production]
+        required: true
+      target_sha:
+        description: 该环境已部署过的兼容版本完整提交 SHA
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+  deployments: read
+jobs:
+  rollback:
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: ${{ inputs.environment }}
+      sha: ${{ inputs.target_sha }}
+      operation: rollback
+    secrets: inherit

@@ -2,7 +2,7 @@ from datetime import timedelta
 import secrets
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
@@ -29,7 +29,7 @@ class Login(Input):
 class UserCreate(Login):
     password: str = Field(min_length=12, max_length=128)
     display_name: str = Field(min_length=1, max_length=80)
-    role: Literal['student', 'approver', 'technician', 'admin']
+    role: Literal['student', 'approver', 'approver_l1', 'approver_l2', 'technician', 'admin']
 
     @field_validator('display_name')
     @classmethod
@@ -41,7 +41,7 @@ class UserCreate(Login):
 
 class UserAccess(Input):
     active: bool
-    role: Literal['student', 'approver', 'technician', 'admin']
+    role: Literal['student', 'approver', 'approver_l1', 'approver_l2', 'technician', 'admin']
 
 
 class PasswordChange(Input):
@@ -51,7 +51,7 @@ class PasswordChange(Input):
 
 
 @router.post('/auth/login')
-def login(p: Login, request: Request):
+def login(p: Login, request: Request, response: Response):
     t = request.app.state.clock()
     with request.app.state.sessions.begin() as db:
         db.execute(delete(LoginAttempt).where(LoginAttempt.created < t - timedelta(minutes=5)))
@@ -75,6 +75,8 @@ def login(p: Login, request: Request):
             result = {'access_token': token, 'token_type': 'bearer', 'expires_at': expires, 'user': user_view(user)}
     if failed:
         raise HTTPException(401, '账号或密码错误')
+    response.set_cookie('space_session', token, httponly=True, samesite='strict',
+                        secure=request.url.scheme == 'https', max_age=int(request.app.state.settings.session_hours * 3600))
     return result
 
 
@@ -84,10 +86,12 @@ def me(user=Depends(current_user)):
 
 
 @router.post('/auth/logout')
-def logout(request: Request, authorization: str = Header(), user=Depends(current_user)):
+def logout(request: Request, response: Response, authorization: str = Header(default=''), user=Depends(current_user)):
+    token = authorization.partition(' ')[2] if authorization else request.cookies.get('space_session', '')
     with request.app.state.sessions.begin() as db:
-        db.execute(delete(Session).where(Session.token_hash == digest_token(authorization.partition(' ')[2])))
+        db.execute(delete(Session).where(Session.token_hash == digest_token(token)))
         audit(db, user.id, 'logout', 'auth', request.app.state.clock(), source='AUTH')
+    response.delete_cookie('space_session')
     return {'message': '已退出登录'}
 
 

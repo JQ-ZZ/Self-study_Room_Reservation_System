@@ -19,12 +19,20 @@ if errorlevel 1 goto failed
 :install
 ".venv\Scripts\python.exe" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"
 if errorlevel 1 goto missing_python
-".venv\Scripts\python.exe" -m pip install -r requirements.txt
+".venv\Scripts\python.exe" -m pip install -r m3\requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+if errorlevel 1 goto failed
+if exist ".venv-m2\Scripts\python.exe" goto install_m2
+".venv\Scripts\python.exe" -m venv .venv-m2
+if errorlevel 1 goto failed
+:install_m2
+".venv-m2\Scripts\python.exe" -m pip install -r m2_demo\backend\services\m2\requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+if errorlevel 1 goto failed
+".venv\Scripts\python.exe" scripts\system.py init
 if errorlevel 1 goto failed
 echo.
-echo Open http://127.0.0.1:8000 in your browser.
-echo Keep this window open while using the demo.
-".venv\Scripts\python.exe" -m uvicorn m1_demo.app:app --host 127.0.0.1 --port 8000
+echo Open http://127.0.0.1:8001 in your browser.
+echo Keep this window open while using the system.
+".venv\Scripts\python.exe" scripts\system.py start
 if errorlevel 1 goto failed
 pause
 exit /b 0

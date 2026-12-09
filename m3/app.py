@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 import logging
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -16,7 +17,8 @@ from m3.worker import tick
 from shared.config import Settings
 from shared.db import database, now
 from shared.routes import router as common_router
-from shared.security import current_user
+from shared.security import current_user, PERMISSIONS
+from shared.gateway import router as gateway_router
 
 ROOT = Path(__file__).parent
 logger = logging.getLogger(__name__)
@@ -69,6 +71,10 @@ def create_app(settings=None, m1=None, clock=now, background=True):
 
     @app.middleware('http')
     async def headers(request: Request, call_next):
+        if request.method not in ('GET', 'HEAD', 'OPTIONS') and request.cookies.get('space_session') and not request.headers.get('authorization'):
+            origin = request.headers.get('origin')
+            if origin and origin != str(request.base_url).rstrip('/'):
+                return JSONResponse(status_code=403, content={'detail': '不允许跨站写入'})
         response = await call_next(request)
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Referrer-Policy'] = 'same-origin'
@@ -87,13 +93,21 @@ def create_app(settings=None, m1=None, clock=now, background=True):
             connection.execute(text('SELECT 1'))
         return {'status': 'ok', 'module': 'M3'}
 
+    @app.get('/version')
+    def version():
+        return {'service': 'm3', 'git_sha': os.getenv('GIT_SHA', 'dev')}
+
     @app.get('/api/platform')
     def platform(user=Depends(current_user)):
-        return {'modules': [
-            {'name': 'M1 · 自习座位预约', 'url': settings.m1_base_url,
-             'note': '独立 M1 演示入口，尚未接入统一认证'},
-            {'name': 'M2 · 教室预约审批', 'url': settings.m2_base_url,
-             'note': '由成员 B 配置入口并接入统一认证'},
-        ]}
+        modules = [
+            {'name': 'M1 · 自习座位预约', 'url': '/m1/', 'note': '使用当前登录账号'},
+            {'name': 'M2 · 教室预约审批', 'url': '/m2/demo/' if settings.m2_base_url else '',
+             'note': '使用当前登录账号'},
+        ]
+        permissions = PERMISSIONS[user.role]
+        return {'modules': [item for index, item in enumerate(modules)
+                            if ('m1:book' in permissions if index == 0
+                                else any(p in permissions for p in ('m2:apply', 'm2:approve')))]}
 
+    app.include_router(gateway_router)
     return app

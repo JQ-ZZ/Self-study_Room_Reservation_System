@@ -1,0 +1,73 @@
+name: 全系统质量检查
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  deployments: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装独立环境
+        run: |
+          python -m venv .venv
+          python -m venv .venv-m2
+          .venv/bin/python -m pip install -r m3/requirements-dev.txt
+          .venv-m2/bin/python -m pip install -r m2_demo/backend/services/m2/requirements-dev.txt
+      - name: 静态检查与单元回归
+        run: |
+          .venv-m2/bin/python -m ruff check m2_demo/backend/services/m2
+          .venv/bin/python -m pytest tests tests_m3 -q
+          .venv-m2/bin/python -m pytest m2_demo/backend/services/m2/tests -q
+      - name: 三模块真实 HTTP 集成与故障恢复
+        run: .venv/bin/python scripts/integration_check.py
+      - name: 关键测试故障注入
+        run: |
+          .venv/bin/python -m m3.check_mutations skip-release
+          .venv/bin/python -m m3.check_mutations bypass-ownership
+      - name: 完整容器配置与构建
+        run: |
+          .venv/bin/python scripts/system.py docker-env
+          docker compose --env-file .runtime/compose.env config --quiet
+          docker compose --env-file .runtime/compose.env build
+          docker compose --env-file .runtime/compose.env up -d --wait --wait-timeout 120
+          curl --fail http://127.0.0.1:8001/health
+      - name: 打包本次提交的不可变发布镜像
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+        run: python deploy/package.py --sha "$RELEASE_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ github.sha }}
+          path: .release/release.tar
+          if-no-files-found: error
+          retention-days: 30
+      - name: 清理容器
+        if: always()
+        run: |
+          if [ -f .runtime/compose.env ]; then
+            docker compose --env-file .runtime/compose.env down
+          fi
+  staging:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: integration
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: staging
+      sha: ${{ github.sha }}
+    secrets: inherit
+  production:
+    needs: staging
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: production
+      sha: ${{ github.sha }}
+    secrets: inherit

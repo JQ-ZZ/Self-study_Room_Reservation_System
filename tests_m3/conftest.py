@@ -39,6 +39,8 @@ def env(tmp_path, monkeypatch):
             response = client.post('/api/auth/login', json={'username': name, 'password': PASSWORD})
             assert response.status_code == 200, response.text
             headers[name] = {'Authorization': 'Bearer ' + response.json()['access_token']}
+        # 这些接口用例显式传 Bearer；不让最后一次登录的浏览器 cookie 串入匿名请求。
+        client.cookies.clear()
         yield SimpleNamespace(app=app, client=client, upstream=upstream, clock=clock,
                               users=users, headers=headers, settings=settings)
     upstream.close()

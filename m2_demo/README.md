@@ -97,7 +97,30 @@ PENDING_L1 ──一级通过──▶ PENDING_L2 ──二级通过──▶ AP
 
 `expires_at` 提交时写入，后台线程每 3 秒扫描（`M2_SYNC_INTERVAL_SECONDS`），不依赖页面刷新。多副本部署需换成 `FOR UPDATE SKIP LOCKED` 抢占或独立 scheduler。
 
-接口契约与差异清单见 [`docs/api/m1-m2-contract.md`](docs/api/m1-m2-contract.md)，需求与验收标准见 [`docs/requirements/m2.md`](docs/requirements/m2.md)。
+M1↔M2 双向契约见 [`docs/api/m1-m2-contract.md`](docs/api/m1-m2-contract.md)，M2 接口全量契约见 [`docs/api/m2-api-contract.md`](docs/api/m2-api-contract.md)，需求与验收标准见 [`docs/requirements/m2.md`](docs/requirements/m2.md)。
+
+## 接口契约
+
+对外接口已整理成 [`docs/api/m2-api-contract.md`](docs/api/m2-api-contract.md)（v1.0，M2 侧已确认）。冻结状态：
+
+| 部分 | 范围 | 状态 |
+|---|---|---|
+| M2 对外业务 API | 申请/审批/查询/撤销、教室列表、同步记录与运维、元信息，共 5 个 router | **已冻结** |
+| M2 → M1 消费 | `/api/meta`、`/api/seats`、`POST`/`DELETE /api/integrations/restrictions` | 待 A 会签（A-01～A-09） |
+| M2 → 公共层消费 | 认证、RBAC、服务 token、通知、审计 | 待 C 会签（C-01～C-08） |
+
+**A 需确认 9 项**，影响最大的三条：
+
+- **A-01** 已释放编号再次提交，M1 现在返回 `200 + active=0`，应改为 409。M2 已用「识别 `active=0` 转不可重试失败」兜住，但语义应由 M1 明确。
+- **A-03** `GET /api/seats` 返回空数组时 M2 判为冲突。若 M1 有合法空数组场景，该教室将永远无法审批通过。
+- **A-09** 占用请求体是否接受 `reason`（用途）字段 —— B 决定把 `purpose` 同步给 M1。
+
+**C 需确认 8 项**，其中两条是业务口径而非技术问题：
+
+- **C-01** 认证归属：公共层用 Bearer 会话令牌（服务端存摘要、每次查库），M2 自带 JWT（角色烧在令牌里、8 小时才刷新）。这决定前端拿谁的令牌。
+- **C-03** **学生能否申请整教室**：公共层 `student` 权限里没有 `m2:apply`，但 M2 当前允许学生申请。接入后学生将无法提交，需 B 与 C 一起定口径。
+
+**B 已决定 8 项**（B-01～B-08）：演示接口统一受 `M2_DEMO_MODE` 门控、新增 `M2_CORS_ORIGINS`、`ApplicationOut` 补 `updated_at`、`SweepResult` 补 `skipped`，其中 5 项排期 v1.1、2 项转 A 会签。
 
 ## 测试
 

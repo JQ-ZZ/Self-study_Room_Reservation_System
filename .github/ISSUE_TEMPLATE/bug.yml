@@ -1,0 +1,57 @@
+name: 缺陷
+description: 有明确错误行为、可复现的问题；修好之后提 PR 并在 PR 里写 Closes
+title: "[缺陷] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        缺陷和决策的区别：缺陷有「正确行为」这个客观标准，不需要谁来拍板。修完开 PR，写 `Closes #<本 issue 编号>`。
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 从干净状态开始的完整命令或点击路径，别人照着做能重现。
+      placeholder: |
+        1. 打开 http://.../
+        2. 用 st01 登录
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望 vs 实际
+      placeholder: |
+        期望：审批后 M1 座位状态变为不可预约
+        实际：状态仍为可预约，outbox 记录为 SUCCEEDED
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 证据
+      description: 日志、截图、失败的测试名、HTTP 状态码。贴关键几行就够，不要整段粘贴。
+    validations:
+      required: false
+  - type: dropdown
+    id: module
+    attributes:
+      label: 影响模块
+      multiple: true
+      options:
+        - M1 座位与限制
+        - M2 教室预约审批
+        - M3 工单与认证
+        - 公共层 shared/
+        - 部署与流水线 deploy/
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: 影响范围
+      options:
+        - label: 跨模块（涉及两个及以上模块的接口约定）
+        - label: 影响已冻结的接口契约（需要接口所有者确认）
+        - label: 只影响本模块内部实现

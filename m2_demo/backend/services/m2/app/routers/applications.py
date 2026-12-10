@@ -276,22 +276,19 @@ def approve(
     else:
         raise HTTPException(status_code=409, detail=f"当前状态 {app.status} 不可审批")
 
-    _lock_room(db, app.room_id)
+    # 把后续要用到的字段先取出来：下面会结束当前事务，ORM 对象届时会过期。
+    room_id, start_time, end_time = app.room_id, app.start_time, app.end_time
+    expected_status = app.status
+
     if target == ApplicationStatus.APPROVED.value:
-        conflict = _find_conflict(db, app)
-        if conflict is not None:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "message": "该教室时段已被另一份申请占用，不能审批通过",
-                    "conflicting_application_id": conflict.id,
-                },
-            )
-        # M1 侧冲突预检：A 的 M1 不允许整教室限制与个人预约重叠。
-        # 只读检查，冲突立即 409；M1 临时不可用时不阻塞审批，交给 outbox 重试，
-        # 避免因为一次网络抖动把审批人卡死。
+        # M1 侧冲突预检是一次网络调用（默认 3 秒超时）。到这一步事务里只有读操作，
+        # 先结束它释放 SQLite 写锁，避免整个调用期间其他请求排队。
+        #
+        # A 的 M1 不允许整教室限制与个人预约重叠。只读检查，冲突立即 409；
+        # M1 临时不可用时不阻塞审批，交给 outbox 重试，避免因为一次网络抖动把审批人卡死。
+        db.rollback()
         try:
-            m1_conflict = m1.check_conflict(app.room_id, app.start_time, app.end_time)
+            m1_conflict = m1.check_conflict(room_id, start_time, end_time)
         except M1Error as exc:
             if exc.retryable:
                 logger.warning("M1 冲突预检不可用，继续审批并依赖 outbox 重试：%s", exc)
@@ -304,10 +301,31 @@ def approve(
         if m1_conflict:
             raise HTTPException(status_code=409, detail=f"M1 侧冲突：{m1_conflict}")
 
+    # 重新开事务：从这里到返回只做纯数据库操作。预检期间状态可能被改（他人处理、
+    # 后台超时撤销），必须重读后按最新状态重新判定，否则会基于过期快照落库。
+    db.refresh(app)
+    if app.status != expected_status:
+        raise HTTPException(
+            status_code=409,
+            detail=f"申请状态已变化（{expected_status} → {app.status}），请刷新后重试",
+        )
+
     try:
         ensure_transition(app.status, target)
     except TransitionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    _lock_room(db, app.room_id)
+    if target == ApplicationStatus.APPROVED.value:
+        conflict = _find_conflict(db, app)
+        if conflict is not None:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "该教室时段已被另一份申请占用，不能审批通过",
+                    "conflicting_application_id": conflict.id,
+                },
+            )
 
     app.status = target
     if target == ApplicationStatus.APPROVED.value:

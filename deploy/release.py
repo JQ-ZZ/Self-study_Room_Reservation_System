@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import tarfile
@@ -89,6 +90,9 @@ def snapshot(data, destination):
 
 
 class Deployer:
+    keep_releases = 3
+    keep_backups = 5
+
     def __init__(self, root, environment, port):
         if not Path(root).is_absolute():
             raise ValueError('部署目录必须是绝对路径')
@@ -135,6 +139,27 @@ class Deployer:
                 time.sleep(2)
         raise RuntimeError('发布后健康检查或三模块版本验证超时')
 
+    def prune(self, sha):
+        """只清理本环境内的历史发布与备份：当前、上一个与本次发布永不删除。"""
+        state = json.loads(self.state.read_text()) if self.state.exists() else {}
+        protected = {name for name in (state.get('current'), state.get('previous'), sha) if name}
+        self._trim(self.root / 'releases', self.keep_releases, protected)
+        self._trim(self.root / 'backups', self.keep_backups, set())
+
+    def _trim(self, directory, keep, protected):
+        if not directory.is_dir():
+            return
+        folders = sorted((p for p in directory.iterdir() if p.is_dir() and not p.is_symlink()),
+                         key=lambda p: p.stat().st_mtime, reverse=True)
+        removed = 0
+        for index, folder in enumerate(folders):
+            if folder.name in protected or index < keep:
+                continue
+            shutil.rmtree(folder)
+            removed += 1
+        if removed:
+            print(f'已清理 {directory.name}/：{removed} 项，保留 {len(folders) - removed} 项', flush=True)
+
     def deploy(self, archive, sha):
         old = json.loads(self.state.read_text()) if self.state.exists() else {}
         previous = old.get('current')
@@ -163,6 +188,11 @@ class Deployer:
         atomic_json(self.state, value)
         atomic_json(destination / 'verified.json', value)
         atomic_json(self.root / 'last-result.json', {'operation': 'deploy', 'success': True, **value})
+        # 状态落盘之后再清理，保证不会出现「状态指向已删除目录」。
+        try:
+            self.prune(sha)
+        except OSError as error:
+            print(f'历史发布清理失败（不影响本次部署）：{error}', flush=True)
 
     def rollback(self, target=None):
         old = json.loads(self.state.read_text())

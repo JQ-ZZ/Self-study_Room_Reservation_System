@@ -45,6 +45,12 @@ def db(write=False):
         c.close()
 
 def init():
+    # WAL 是写入库文件的持久属性，启动时设置一次即可：读不再被写阻塞。
+    connection = sqlite3.connect(DB, timeout=15)
+    try:
+        connection.execute('PRAGMA journal_mode=WAL')
+    finally:
+        connection.close()
     migrate(DB)
     with db(True) as c:
         if not c.execute('SELECT 1 FROM rooms').fetchone():

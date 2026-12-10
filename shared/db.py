@@ -24,6 +24,8 @@ def database(url):
     if parsed.drivername.startswith('sqlite'):
         @event.listens_for(engine, 'connect')
         def sqlite_setup(connection, _):
+            # WAL：读不阻塞写；写入库文件后持久生效。
+            connection.execute('PRAGMA journal_mode=WAL')
             connection.execute('PRAGMA foreign_keys=ON')
             connection.execute('PRAGMA busy_timeout=15000')
     return engine, sessionmaker(engine, expire_on_commit=False)

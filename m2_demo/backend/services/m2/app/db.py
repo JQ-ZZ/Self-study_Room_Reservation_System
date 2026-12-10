@@ -29,6 +29,8 @@ def make_engine(database_url: str):
         @event.listens_for(engine, "connect")
         def configure_sqlite(connection, record):
             connection.isolation_level = None
+            # WAL：读不阻塞写，缓解 BEGIN IMMEDIATE 期间的请求排队。
+            connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA foreign_keys=ON")
 
         @event.listens_for(engine, "begin")

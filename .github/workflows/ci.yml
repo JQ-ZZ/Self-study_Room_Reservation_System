@@ -33,6 +33,9 @@ jobs:
         run: |
           .venv/bin/python -m m3.check_mutations skip-release
           .venv/bin/python -m m3.check_mutations bypass-ownership
+          .venv-m2/bin/python m2_demo/backend/services/m2/check_mutations.py skip-room-conflict
+          .venv-m2/bin/python m2_demo/backend/services/m2/check_mutations.py skip-sync-record
+          .venv-m2/bin/python m2_demo/backend/services/m2/check_mutations.py ignore-sync-failure
       - name: 完整容器配置与构建
         run: |
           .venv/bin/python scripts/system.py docker-env

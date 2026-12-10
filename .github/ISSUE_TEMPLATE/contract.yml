@@ -1,0 +1,55 @@
+name: 契约变更
+description: 修改已冻结的跨模块接口约定；必须先在这里达成一致，再改代码
+title: "[契约] "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        改契约会同时影响调用方和提供方，**不能只在一侧的 PR 里改掉**。
+
+        规则：起草谁都可以，冻结只能由接口所有者做（见 `docs/api/contract-ownership.md`）。本 issue 达成一致后，双方各自在自己的模块里落地，PR 里互相引用。
+  - type: dropdown
+    id: contract
+    attributes:
+      label: 涉及哪条契约
+      options:
+        - M1 ↔ M2（m2_demo/docs/api/m1-m2-contract.md）
+        - M1 ↔ M3（docs/api/m3-api-contract.md，M3→M1 部分）
+        - M2 → 公共层（m2_demo/docs/api/m2-api-contract.md）
+        - M3 → 公共层（docs/api/m3-api-contract.md）
+        - M1 对外 API（docs/api/m1-api-contract.md）
+        - 尚未书面约定（新契约）
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: 要改什么
+      description: 接口路径、字段、错误码、幂等键、超时或重试语义。写清楚改前改后。
+      placeholder: |
+        改前：POST /api/integrations/restrictions 返回 200 + {id}
+        改后：返回 201 + {id, active}，重复提交返回 200 + 同一条记录
+    validations:
+      required: true
+  - type: textarea
+    id: compat
+    attributes:
+      label: 兼容性
+      description: 调用方不改代码会不会挂？需要同步发版吗？历史数据要不要迁移？
+    validations:
+      required: true
+  - type: input
+    id: owner
+    attributes:
+      label: 接口所有者（冻结权在他这）
+      placeholder: "@xxx"
+    validations:
+      required: true
+  - type: input
+    id: callers
+    attributes:
+      label: 受影响的调用方
+      placeholder: "@xxx @yyy"
+    validations:
+      required: true

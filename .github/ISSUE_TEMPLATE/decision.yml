@@ -1,0 +1,55 @@
+name: 决策事项
+description: 需要别人拍板、会签或跨模块达成一致的事；结论确定后再提 PR 落地
+title: "[决策] "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这个模板用来提**需要别人给答案**的事。判据很简单：如果这件事我改完就能合并，那它该是 PR；如果它要求别人确认、认领或改变做法，那它该在这里。
+
+        结论达成之后，落地改动再开 PR，并在 PR 里写 `Refs #<本 issue 编号>`。
+  - type: textarea
+    id: current
+    attributes:
+      label: 现状与证据
+      description: 引用具体文件、行号、命令输出或日志。不要写「感觉有问题」。
+      placeholder: |
+        - 相关文件：deploy/release.py:107
+        - 实际行为：...
+        - 期望行为：...
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: 不解决会怎样
+      description: 说清楚代价，是阻塞演示、会导致数据错误，还是只是不好看。
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: 可选方案与我的建议
+      description: 至少给两个方案，标明各自成本，然后写明你倾向哪个以及为什么。
+      placeholder: |
+        - 方案 A（推荐）：... 成本 ...
+        - 方案 B：... 成本 ...
+    validations:
+      required: true
+  - type: input
+    id: owners
+    attributes:
+      label: 需要谁拍板
+      description: 写上 GitHub 用户名，用 @ 提及。接口相关的事，冻结权在接口所有者。
+      placeholder: "@xxx @yyy"
+    validations:
+      required: true
+  - type: input
+    id: deadline
+    attributes:
+      label: 希望什么时候有结论
+      description: 如果阻塞了某个节点（比如演示、答辩），写明日期。
+      placeholder: "2026-12-15 前"
+    validations:
+      required: false

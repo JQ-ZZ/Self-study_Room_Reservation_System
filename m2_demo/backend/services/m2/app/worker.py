@@ -4,7 +4,7 @@ import logging
 import threading
 from datetime import timedelta
 
-from sqlalchemy import or_
+from sqlalchemy import or_, update
 
 from .common_events import deliver
 from .db import utcnow
@@ -22,12 +22,21 @@ from .models import (
 
 logger = logging.getLogger("m2.worker")
 
+# 单轮超时撤销的上限：积压时逐轮消化，避免一次性把整表读进内存。
+EXPIRE_BATCH = 200
+
+# 同步记录的租约时长。远大于 M1 单次调用超时（默认 3 秒），
+# 保证正常处理期间不会被别的 worker 重复抢占；进程崩在调用途中，租约到期自动恢复。
+SYNC_LEASE_SECONDS = 60
+
 
 def _expire_pending(session_factory, now) -> int:
     with session_factory() as db:
         apps = (
             db.query(Application)
             .filter(Application.status.in_(PENDING_STATUSES), Application.expires_at <= now)
+            .order_by(Application.expires_at.asc())
+            .limit(EXPIRE_BATCH)
             .all()
         )
         for app in apps:
@@ -64,63 +73,125 @@ def _due_sync_records(session_factory, now) -> list[int]:
         return [r[0] for r in recs]
 
 
-def _process_one(rec_id: int, session_factory, settings, m1) -> str | None:
-    """返回 SUCCEEDED / FAILED / None(跳过)。"""
+def _claim(rec_id: int, session_factory, now) -> dict | None:
+    """条件 UPDATE 抢占一条待处理记录，返回处理快照；抢不到返回 None。
+
+    租约借用 next_retry_at：抢占后推后 SYNC_LEASE_SECONDS，期间其他 worker
+    （包括其他进程/副本）不会再选中同一条记录。抢占本身是一个极短的写事务。
+    """
     with session_factory() as db:
-        rec = db.get(SyncRecord, rec_id)
-        if rec is None or rec.status not in (SyncStatus.PENDING.value, SyncStatus.FAILED.value):
+        claimed = db.execute(
+            update(SyncRecord)
+            .where(
+                SyncRecord.id == rec_id,
+                SyncRecord.status.in_([SyncStatus.PENDING.value, SyncStatus.FAILED.value]),
+                or_(SyncRecord.next_retry_at.is_(None), SyncRecord.next_retry_at <= now),
+            )
+            .values(next_retry_at=now + timedelta(seconds=SYNC_LEASE_SECONDS))
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        if claimed != 1:
+            db.rollback()
             return None
+        rec = db.get(SyncRecord, rec_id)
         app = db.get(Application, rec.application_id)
         if app is None:
             rec.status = SyncStatus.SKIPPED.value
             rec.last_error = "关联申请不存在"
+            rec.next_retry_at = None
             db.commit()
             return None
-        try:
-            if rec.action == SyncAction.OCCUPY.value:
-                if app.status != ApplicationStatus.APPROVED.value:
-                    rec.status = SyncStatus.SKIPPED.value
-                    rec.last_error = "申请不再有效，禁止重新占用"
-                    db.commit()
-                    return None
-                m1.occupy(
-                    application_id=app.id,
-                    room_id=app.room_id,
-                    start=app.start_time,
-                    end=app.end_time,
-                    reason=app.purpose,
-                )
-            else:
-                m1.release(app.id)
-        except M1Error as exc:
-            rec.attempts += 1
-            rec.last_error = str(exc)[:500]
-            if not exc.retryable:
-                # 4xx、释放后复用编号、占用未生效等：重试不会改变结果，直接暴露给运维。
-                rec.status = SyncStatus.DEAD.value
-                rec.next_retry_at = None
-                db.commit()
-                logger.error("sync %s permanent failure: %s", rec_id, exc)
-                return "FAILED"
-            if rec.attempts >= settings.sync_max_attempts:
-                rec.status = SyncStatus.DEAD.value
-                rec.next_retry_at = None
-            else:
-                rec.status = SyncStatus.FAILED.value
-                rec.next_retry_at = utcnow() + timedelta(seconds=min(2 ** rec.attempts, 60))
+        if rec.action == SyncAction.OCCUPY.value and app.status != ApplicationStatus.APPROVED.value:
+            rec.status = SyncStatus.SKIPPED.value
+            rec.last_error = "申请不再有效，禁止重新占用"
+            rec.next_retry_at = None
             db.commit()
-            logger.warning("sync %s failed (attempt %s): %s", rec_id, rec.attempts, exc)
-            return "FAILED"
-        rec.status = SyncStatus.SUCCEEDED.value
-        rec.last_error = None
-        rec.next_retry_at = None
+            return None
+        snapshot = {
+            "action": rec.action,
+            "attempts": rec.attempts,
+            "application_id": app.id,
+            "room_id": app.room_id,
+            "start_time": app.start_time,
+            "end_time": app.end_time,
+            "purpose": app.purpose,
+        }
         db.commit()
-        logger.info("sync %s succeeded (%s %s)", rec_id, rec.action, rec.application_id)
-        return "SUCCEEDED"
+        return snapshot
+
+
+def _mark(rec_id: int, session_factory, *, status: str, last_error: str | None,
+          next_retry_at, attempts_delta: int = 0) -> None:
+    """把一次处理的结果写回记录；独立短事务，与网络调用互不重叠。"""
+    with session_factory() as db:
+        rec = db.get(SyncRecord, rec_id)
+        if rec is None:
+            return
+        rec.status = status
+        rec.last_error = last_error
+        rec.next_retry_at = next_retry_at
+        if attempts_delta:
+            rec.attempts += attempts_delta
+        db.commit()
+
+
+def _process_one(rec_id: int, session_factory, settings, m1) -> str | None:
+    """返回 SUCCEEDED / FAILED / None(跳过)。
+
+    事务边界：抢占与写回各是一个短事务，M1 调用发生在两者之间、不持有写锁。
+    否则一轮最多 50 条记录 × 3 秒超时会连续占锁上百秒，其他请求只能排队。
+    """
+    snapshot = _claim(rec_id, session_factory, utcnow())
+    if snapshot is None:
+        return None
+    try:
+        if snapshot["action"] == SyncAction.OCCUPY.value:
+            m1.occupy(
+                application_id=snapshot["application_id"],
+                room_id=snapshot["room_id"],
+                start=snapshot["start_time"],
+                end=snapshot["end_time"],
+                reason=snapshot["purpose"],
+            )
+        else:
+            m1.release(snapshot["application_id"])
+    except M1Error as exc:
+        attempts = snapshot["attempts"] + 1
+        if not exc.retryable:
+            # 4xx、释放后复用编号、占用未生效等：重试不会改变结果，直接暴露给运维。
+            _mark(
+                rec_id, session_factory,
+                status=SyncStatus.DEAD.value, last_error=str(exc)[:500],
+                next_retry_at=None, attempts_delta=1,
+            )
+            logger.error("sync %s permanent failure: %s", rec_id, exc)
+            return "FAILED"
+        if attempts >= settings.sync_max_attempts:
+            _mark(
+                rec_id, session_factory,
+                status=SyncStatus.DEAD.value, last_error=str(exc)[:500],
+                next_retry_at=None, attempts_delta=1,
+            )
+        else:
+            _mark(
+                rec_id, session_factory,
+                status=SyncStatus.FAILED.value, last_error=str(exc)[:500],
+                next_retry_at=utcnow() + timedelta(seconds=min(2 ** attempts, 60)),
+                attempts_delta=1,
+            )
+        logger.warning("sync %s failed (attempt %s): %s", rec_id, attempts, exc)
+        return "FAILED"
+    _mark(rec_id, session_factory, status=SyncStatus.SUCCEEDED.value, last_error=None, next_retry_at=None)
+    logger.info("sync %s succeeded (%s %s)", rec_id, snapshot["action"], snapshot["application_id"])
+    return "SUCCEEDED"
 
 
 def run_sweep(session_factory, settings, m1, lock: threading.Lock | None = None) -> dict:
-    """执行一轮：超时撤销 + outbox 重试。返回统计，供演示页手动触发。"""
+    """执行一轮：超时撤销 + outbox 重试。返回统计，供演示页手动触发。
+
+    lock 只用于避免同一进程内两轮扫描重叠（定时线程与手动触发）；跨进程/副本的
+    互斥由 _claim 的条件 UPDATE 保证，不依赖进程内锁。
+    """
     if lock is not None and not lock.acquire(blocking=False):
         return {"expired": 0, "sync_attempted": 0, "sync_succeeded": 0, "sync_failed": 0, "skipped": True}
     try:

@@ -91,13 +91,16 @@ PENDING_L1 ──一级通过──▶ PENDING_L2 ──二级通过──▶ AP
 ### 冲突控制
 
 - 提交时查 M2 已批准占用，提前 409。
-- 二级审批通过前：`room_locks` 行 `SELECT … FOR UPDATE` 锁内检查 M2 冲突，再调 `GET /api/seats` 只读预检，命中 `M1:个人预约` / `M2:*` / `M3:*` 返回 409，申请保持 `PENDING_L2`。
+- 二级审批通过前先做 `GET /api/seats` 只读预检，命中 `M1:个人预约` / `M2:*` / `M3:*` 返回 409，申请保持 `PENDING_L2`。预检是网络调用（默认 3 秒超时），**放在事务之外**：SQLite 下 `BEGIN IMMEDIATE` 从第一次读就持有写锁，把调用裹在锁里会让所有写请求排队（实测另一请求等待 1.8s → 0.01s）。
+- 预检通过后重开事务、重读申请状态（防止预检期间被他人处理或超时撤销），再在 `room_locks` 行锁内检查 M2 冲突后落库。
 - M1 临时不可用不阻塞审批，继续写 outbox 由后台重试；预检与写回之间的竞态由 outbox 的 409 兜底。
 - SQLite 测试环境没有行锁，顺序用例仍可验证规则。
 
 ### 超时任务
 
-`expires_at` 提交时写入，后台线程每 3 秒扫描（`M2_SYNC_INTERVAL_SECONDS`），不依赖页面刷新。多副本部署需换成 `FOR UPDATE SKIP LOCKED` 抢占或独立 scheduler。
+`expires_at` 提交时写入，后台线程每 3 秒扫描（`M2_SYNC_INTERVAL_SECONDS`），不依赖页面刷新；单轮最多撤销 200 条（`EXPIRE_BATCH`），积压时逐轮消化。
+
+每条同步记录由**条件 UPDATE 抢占**：抢占时把 `next_retry_at` 推后 60 秒当作租约，因此多副本下同一条记录只会被一个进程处理，进程崩在调用途中租约到期自动恢复，不依赖进程内锁。抢占与结果写回各是独立短事务，M1 调用不持有数据库写锁——否则一轮 50 条 × 3 秒超时最长会连续占锁约 150 秒。
 
 M1↔M2 双向契约见 [`docs/api/m1-m2-contract.md`](docs/api/m1-m2-contract.md)，M2 接口全量契约见 [`docs/api/m2-api-contract.md`](docs/api/m2-api-contract.md)，需求与验收标准见 [`docs/requirements/m2.md`](docs/requirements/m2.md)。
 
@@ -128,13 +131,21 @@ M1↔M2 双向契约见 [`docs/api/m1-m2-contract.md`](docs/api/m1-m2-contract.m
 
 ```bash
 cd m2_demo/backend/services/m2
-../../../.venv/bin/ruff check .
-../../../.venv/bin/pytest                 # 24 passed
-M2_DATABASE_URL=sqlite:////tmp/m2_empty.db ../../../.venv/bin/alembic upgrade head
-M2_DATABASE_URL=sqlite:////tmp/m2_empty.db ../../../.venv/bin/alembic check
+# 以下命令在装好 requirements-dev.txt 的环境执行（CI 中为仓库根的 .venv-m2）
+python -m ruff check .
+python -m pytest                          # 27 passed
+
+# 故障注入：故意破坏实现，确认测试真的能发现（对应 M2 的三条不变量）
+python check_mutations.py skip-room-conflict    # 去掉同教室时段冲突检查
+python check_mutations.py skip-sync-record      # 审批通过后不写 outbox
+python check_mutations.py ignore-sync-failure   # 同步失败也标成功
+
+# 空库迁移与漂移检查
+M2_DATABASE_URL=sqlite:////tmp/m2_empty.db python -m alembic upgrade head
+M2_DATABASE_URL=sqlite:////tmp/m2_empty.db python -m alembic check
 ```
 
-用例覆盖两级审批、越权、冲突、超时、M1 适配、同步失败重试、撤销释放。`scripts/smoke.py` 走完整链路：登录 → 读 M1 教室 → 提交 → 两级审批 → outbox 写回 → 校验 M1 限制 → 撤销 → 释放校验。
+用例覆盖两级审批、越权、冲突、超时、M1 适配、同步失败重试、撤销释放。`check_mutations.py` 逐条破坏实现后跑对应用例，**测试必须失败**；如果仍然通过，说明那条断言是恒真的、没有保护住不变量。`scripts/smoke.py` 走完整链路：登录 → 读 M1 教室 → 提交 → 两级审批 → outbox 写回 → 校验 M1 限制 → 撤销 → 释放校验。
 
 ## 与公共层的联调
 
@@ -148,7 +159,7 @@ M2_DATABASE_URL=sqlite:////tmp/m2_empty.db ../../../.venv/bin/alembic check
 | 审计 | `POST /api/integrations/audit`，同样用服务凭据和幂等键 | 同上，与通知共用一套 outbox | 已接入 |
 | 服务间认证 | `service_source` 已识别 `M2` 服务凭据 | 调 M1 支持 `M1_SERVICE_TOKEN_M2`；未配时仍用 `X-Demo-User: admin` | 部分接入，取决于 A 侧是否启用服务 token |
 
-两点需要知道：适配层保留了自带 JWT 作为回退，因此 24 个用例不依赖公共层即可运行；通知与审计走**本地事务 outbox**，公共层不可用时事件留在待发送状态，不会丢失也不会阻塞审批。
+两点需要知道：适配层保留了自带 JWT 作为回退，因此 27 个用例不依赖公共层即可运行；通知与审计走**本地事务 outbox**，公共层不可用时事件留在待发送状态，不会丢失也不会阻塞审批。
 
 ## 工程化状态
 
@@ -157,8 +168,9 @@ PR #7 已完成全项目工程整合，M2 作为其中一个服务被纳入。�
 | 项目 | 状态 | 说明 |
 |---|---|---|
 | Alembic 空库迁移 | 已跑通 | `0001_init` + `0002_common_events`，`upgrade head` + `alembic check` 通过 |
-| pytest | 已跑通 | 24 个用例（`test_m2_flow` 12、`test_m1_client` 10、`test_unified_events` 2），在 CI 中执行 |
-| CI | 已启用 | 根目录 `.github/workflows/ci.yml`：静态检查与单元回归 → 三模块真实 HTTP 集成 → 关键测试故障注入 → 完整容器构建 → 打包绑定 SHA 的不可变镜像 |
+| pytest | 已跑通 | 27 个用例（`test_m2_flow` 12、`test_m1_client` 13、`test_unified_events` 2），在 CI 中执行 |
+| 反向验证 | 已启用 | `check_mutations.py` 三条变异（冲突检查、outbox 记账、同步失败标记）在 CI 的故障注入阶段执行，测试必须因此失败 |
+| CI | 已启用 | 根目录 `.github/workflows/ci.yml`：静态检查与单元回归 → 三模块真实 HTTP 集成 → 关键测试故障注入（M2 三条 + M3 两条）→ 完整容器构建 → 打包绑定 SHA 的不可变镜像 |
 | 测试环境自动部署 | 已实现 | `main` 推送后 `staging` job 自动调用 `deploy.yml`，经 SSH 部署到 `/opt/self-study-room/staging` 并校验版本与迁移 |
 | 生产审批发布 | 已实现 | `production` 环境配置 Required reviewers 且 `can_admins_bypass=false`；`deploy.yml` 的 `guard` job 用 API 断言强制校验这两条，未配置则拒绝发布 |
 | 回滚 | 已实现 | `rollback.yml` 走同一套部署链路，按**完整提交 SHA** 选版本；每次部署先备份再切换 |

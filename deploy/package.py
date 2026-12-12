@@ -36,16 +36,16 @@ def main():
     args = parser.parse_args()
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
-    for module in ('m1', 'm2', 'm3'):
+    for module in ('m1', 'm2', 'm3', 'assistant'):
         subprocess.run(['docker', 'build', '--target', module, '-t', f'selfstudy-{module}:{args.sha}', '.'],
                        cwd=ROOT, check=True)
     subprocess.run(['docker', 'save', '-o', str(output / 'images.tar'),
-                    *[f'selfstudy-{module}:{args.sha}' for module in ('m1', 'm2', 'm3')]], check=True)
+                    *[f'selfstudy-{module}:{args.sha}' for module in ('m1', 'm2', 'm3', 'assistant')]], check=True)
     shutil.copyfile(ROOT / 'deploy/compose.release.yml', output / 'compose.release.yml')
     manifest = {'sha': args.sha, 'schemas': {
         'm1': max(int(p.name.split('_')[0]) for p in (ROOT / 'm1_demo/migrations').glob('*.sql')),
         'm2': migration_head(ROOT / 'm2_demo/backend/services/m2/alembic/versions'),
-        'm3': migration_head(ROOT / 'm3/migrations/versions')}, 'files': {}}
+        'm3': migration_head(ROOT / 'm3/migrations/versions')}, 'services': ['m1', 'm2', 'm3', 'assistant'], 'files': {}}
     for name in ('images.tar', 'compose.release.yml'):
         with (output / name).open('rb') as stream:
             manifest['files'][name] = hashlib.file_digest(stream, 'sha256').hexdigest()

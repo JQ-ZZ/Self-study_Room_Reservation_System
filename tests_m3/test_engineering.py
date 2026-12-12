@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import io
 import time
+import pytest
 
 from alembic import command
 from fastapi.testclient import TestClient
@@ -16,19 +17,24 @@ from shared.client import CommonClient
 from shared.db import database
 
 
-def test_migration_roundtrip_and_no_m1_table_changes(tmp_path):
+def test_migration_upgrade_preserves_data_and_no_m1_table_changes(tmp_path):
     url = f'sqlite:///{tmp_path / "migration.sqlite3"}'
     engine, _ = database(url)
     with engine.begin() as c:
         c.execute(text('CREATE TABLE rooms(id INTEGER PRIMARY KEY, name TEXT)'))
         c.execute(text("INSERT INTO rooms VALUES(1, 'M1 sentinel')"))
+    command.upgrade(migration_config(url), 'c0001')
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO c_users VALUES('sentinel', 'sentinel', 'not-a-password', '迁移测试', 'student', 1)"))
     migrate(url)
     command.check(migration_config(url))
     assert 'm3_tickets' in inspect(engine).get_table_names()
-    command.downgrade(migration_config(url), 'base')
-    assert 'm3_tickets' not in inspect(engine).get_table_names()
+    with pytest.raises(RuntimeError, match='只前进'):
+        command.downgrade(migration_config(url), 'base')
+    assert 'c_assistant_intents' in inspect(engine).get_table_names()
     with engine.connect() as c:
         assert c.execute(text('SELECT name FROM rooms')).scalar() == 'M1 sentinel'
+        assert c.execute(text("SELECT username FROM c_users WHERE id='sentinel'")).scalar() == 'sentinel'
     migrate(url)
     assert 'c_users' in inspect(engine).get_table_names()
     engine.dispose()

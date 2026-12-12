@@ -36,6 +36,17 @@ services:
       M3_M1_SERVICE_TOKEN: ${M1_SERVICE_TOKEN_M3:?缺少凭据}
       M3_SERVICE_TOKEN_M1: ${M1_COMMON_SERVICE_TOKEN:?缺少凭据}
       M3_SERVICE_TOKEN_M2: ${M2_COMMON_SERVICE_TOKEN:?缺少凭据}
+      ASSISTANT_RUNTIME_URL: http://assistant:8090
     ports: ["127.0.0.1:${APP_PORT:?缺少入口端口}:8001"]
     volumes: ["${DATA_ROOT}/m3:/data"]
+    restart: unless-stopped
+  assistant:
+    image: selfstudy-assistant:${RELEASE_SHA:?缺少发布版本}
+    environment:
+      GIT_SHA: ${RELEASE_SHA}
+      QIXUE_API_URL: http://m3:8001
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+      ASSISTANT_MAX_CONCURRENCY: "4"
+    mem_limit: 768m
     restart: unless-stopped

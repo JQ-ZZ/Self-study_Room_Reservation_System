@@ -166,6 +166,48 @@ def main():
 
         tomorrow = (datetime.fromisoformat(request(0, 'GET', '/api/meta')['now']) + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
         end = tomorrow + timedelta(hours=2)
+        if os.getenv('INTEGRATION_LIVE_MODEL') == '1':
+            private = dict(line.split('=', 1) for line in
+                (ROOT / '.runtime/assistant.env').read_text(encoding='utf-8-sig').splitlines()
+                if '=' in line and not line.lstrip().startswith('#'))
+            model_env = {key: private[key].strip() for key in ('DEEPSEEK_API_KEY', 'DEEPSEEK_MODEL') if key in private}
+            subprocess.run(['node', 'agent/live-integration.mjs'], cwd=ROOT,
+                env={**env, **model_env, 'QIXUE_API_URL': urls[2],
+                     'QIXUE_SESSION_TOKEN': h3['student']['Authorization'][7:]},
+                timeout=420, check=True)
+            check('真实 DeepSeek 模型查询、追问、写前确认及重复确认保护', True)
+        # 官方 DSH 插件真实加载及 M1/M2/M3 HTTP 契约；没有模型密钥也可验证工具边界。
+        plugin = subprocess.run(['node', 'agent/integration.mjs'], cwd=ROOT,
+            env={**env, 'QIXUE_API_URL': urls[2], 'QIXUE_SESSION_TOKEN': h3['student']['Authorization'][7:]},
+            capture_output=True, text=True, encoding='utf-8', timeout=45, check=True)
+        proposed = json.loads(plugin.stdout)
+        def agent_call(action, arguments=None, actor='student'):
+            return request(2, 'POST', '/api/assistant/tools/call', headers=h3.get(actor, h2.get(actor)),
+                           json={'action': action, 'arguments': arguments or {}})
+        def agent_write(action, arguments=None, actor='student'):
+            proposal = agent_call(action, arguments, actor)
+            assert proposal['kind'] == 'confirmation'
+            result = request(2, 'POST', '/api/assistant/intents/' + proposal['intent']['id'] + '/confirm', headers=h3.get(actor, h2.get(actor)))
+            assert result['state'] == 'succeeded', result
+            return result['result']
+        result = request(2, 'POST', '/api/assistant/intents/' + proposed['intent'] + '/confirm', headers=h3['student'])
+        assert result['state'] == 'succeeded'
+        agent_write('cancel_ticket', {'id': result['result']['id']})
+        check('官方 DSH 插件真实查询、写提案、人工确认报修及取消', True)
+        tz = timezone(timedelta(hours=8))
+        agent_range = {'start': tomorrow.replace(tzinfo=tz).isoformat(), 'end': end.replace(tzinfo=tz).isoformat()}
+        assert agent_call('seats', {'room_id': 1, **agent_range})['data']
+        booked = agent_write('book_seat', {'seat_id': 1, **agent_range})
+        agent_write('cancel_seat', {'id': booked['id']})
+        aid_agent = agent_write('apply_room', {'room_id': '1', 'purpose': '助手接口集成测试',
+            'start_time': agent_range['start'], 'end_time': agent_range['end']})['id']
+        assert agent_call('application', {'id': aid_agent})['data']['id'] == aid_agent
+        for actor in ('approver1', 'approver2'):
+            assert aid_agent in [item['id'] for item in agent_call('pending_applications', actor=actor)['data']]
+            agent_write('approve_application', {'id': aid_agent, 'comment': '同意助手接口联调'}, actor)
+        wait_for(lambda: agent_call('application', {'id': aid_agent})['data'], lambda row: row['sync_status'] == 'SUCCEEDED')
+        agent_write('cancel_application', {'id': aid_agent, 'reason': '联调完成'})
+        check('助手通过 M1/M2 真实 API 完成预约取消、教室两级审批撤销和时区转换', True)
         params = {'room_id': 1, 'start': tomorrow.isoformat(), 'end': end.isoformat()}
         def seats():
             return request(0, 'GET', '/api/seats', params=params)

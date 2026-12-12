@@ -19,6 +19,7 @@ from shared.db import database, now
 from shared.routes import router as common_router
 from shared.security import current_user, PERMISSIONS
 from shared.gateway import router as gateway_router
+from shared.assistant import router as assistant_router
 
 ROOT = Path(__file__).parent
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ def create_app(settings=None, m1=None, clock=now, background=True):
         # 迁移必须显式执行，启动应用不偷偷改 schema。
         with engine.connect() as connection:
             revision = connection.execute(text('SELECT version_num FROM c_alembic_version')).scalar()
-            if revision != 'c0001':
+            if revision != 'c0002':
                 raise RuntimeError('请先执行 python -m m3.manage migrate')
         stop = asyncio.Event()
         task = asyncio.create_task(loop(app, stop)) if background else None
@@ -63,6 +64,7 @@ def create_app(settings=None, m1=None, clock=now, background=True):
     app.state.clock, app.state.m1 = clock, m1 or M1Client(settings)
     app.include_router(common_router)
     app.include_router(tickets_router)
+    app.include_router(assistant_router)
     app.mount('/static', StaticFiles(directory=ROOT / 'static'), name='static')
 
     @app.exception_handler(StaleDataError)

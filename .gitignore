@@ -9,3 +9,6 @@ deployment-result.json
 *.sqlite3
 *.sqlite3-*
 *.log
+node_modules/
+.env
+agent/.env

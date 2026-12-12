@@ -86,7 +86,7 @@ def test_rollback_backup_failure_restarts_current(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         deployer.rollback(A)
     assert (B, 'up', '-d', '--no-build') in calls
-    assert json.loads(deployer.state.read_text())['current'] == B
+    assert json.loads(deployer.state.read_text(encoding='utf-8'))['current'] == B
 
 
 def test_rollback_data_loss_fails_and_restores_current_code(tmp_path, monkeypatch):
@@ -96,14 +96,14 @@ def test_rollback_data_loss_fails_and_restores_current_code(tmp_path, monkeypatc
     with pytest.raises(RuntimeError, match='数据保留'):
         deployer.rollback(A)
     assert (B, 'up', '-d', '--no-build') in calls
-    assert json.loads(deployer.state.read_text())['current'] == B
+    assert json.loads(deployer.state.read_text(encoding='utf-8'))['current'] == B
 
 
 def test_rollback_success_records_version_and_counts(tmp_path, monkeypatch):
     deployer, calls = configured(tmp_path, monkeypatch)
     monkeypatch.setattr(release, 'snapshot', lambda *args: {'m1': {'reservations': 2}})
     deployer.rollback(A)
-    result = json.loads((deployer.root / 'last-result.json').read_text())
+    result = json.loads((deployer.root / 'last-result.json').read_text(encoding='utf-8'))
     assert result['current'] == A and result['previous'] == B
     assert result['data_counts_before'] == result['data_counts_after']
     assert (A, 'verify') in calls

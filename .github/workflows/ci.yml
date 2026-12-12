@@ -16,23 +16,44 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+      - name: 安装与验证官方 DSH 业务插件
+        run: |
+          npm ci --prefix agent
+          npm test --prefix agent
       - name: 安装独立环境
         run: |
           python -m venv .venv
           python -m venv .venv-m2
           .venv/bin/python -m pip install -r m3/requirements-dev.txt
           .venv-m2/bin/python -m pip install -r m2_demo/backend/services/m2/requirements-dev.txt
+      - name: 验证官方 DSH CLI 插件配置
+        run: |
+          npm install --prefix .runtime/dsh-cli --save-exact @deepseek-ai/dsh@0.0.1-rc.5
+          .venv/bin/python scripts/assistant_plugin.py --check
       - name: 静态检查与单元回归
         run: |
           .venv-m2/bin/python -m ruff check m2_demo/backend/services/m2
           .venv/bin/python -m pytest tests tests_m3 -q
           .venv-m2/bin/python -m pytest m2_demo/backend/services/m2/tests -q
+      - name: 助手浏览器与手机布局验收
+        env:
+          M3_BROWSER_TEST: "1"
+        run: |
+          .venv/bin/python -m pip install -r m3/requirements-ui.txt
+          .venv/bin/python -m playwright install --with-deps chromium
+          .venv/bin/python -m pytest tests_m3/browser/test_assistant_ui.py -q
       - name: 三模块真实 HTTP 集成与故障恢复
         run: .venv/bin/python scripts/integration_check.py
       - name: 关键测试故障注入
         run: |
           .venv/bin/python -m m3.check_mutations skip-release
           .venv/bin/python -m m3.check_mutations bypass-ownership
+          .venv/bin/python -m m3.check_mutations bypass-assistant-permission
       - name: 完整容器配置与构建
         run: |
           .venv/bin/python scripts/system.py docker-env

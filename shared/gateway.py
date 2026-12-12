@@ -39,5 +39,6 @@ async def proxy(module: str, path: str, request: Request, user=Depends(current_u
     content_type = upstream.headers.get('content-type', '')
     if 'text/html' in content_type:
         content = content.replace(b'"/static/', b'"/' + module.encode() + b'/static/')
+        content = content.replace(b'</body>', b'<script src="/static/assistant.js" defer></script></body>')
     return Response(content, status_code=upstream.status_code,
                     headers={'Content-Type': content_type, 'Cache-Control': 'no-store'})

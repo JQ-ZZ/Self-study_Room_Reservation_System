@@ -1,4 +1,5 @@
 const integrated=location.pathname.startsWith('/m1/');
+document.addEventListener('qixue-context-request', e=>{e.detail.context=JSON.stringify({module:'m1',room_id:document.getElementById('room')?.value,selection:document.getElementById('booking-dialog')?.open?selected:undefined});});
 const $=id=>document.getElementById(id);
 let user='student-a',meta,selected,activePage='seats',lastSeats=[],loaded=false;
 const names={reserved:'待签到',checked_in:'已签到',violated:'未签到违约',cancelled:'已取消',completed:'已完成'};

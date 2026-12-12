@@ -1,3 +1,4 @@
+ARG NODE_IMAGE=node:24-slim
 FROM python:3.12-slim AS common
 WORKDIR /app
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
@@ -23,3 +24,13 @@ COPY m2_demo/backend/services/m2/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 COPY m2_demo/backend/services/m2 .
 CMD ["sh", "-c", "python -m alembic upgrade head && exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8080"]
+
+FROM ${NODE_IMAGE} AS assistant
+WORKDIR /app
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+COPY agent/package*.json ./
+RUN npm ci --omit=dev --registry=$NPM_REGISTRY
+COPY agent/*.mjs ./
+ENV HOST=0.0.0.0 PORT=8090 NODE_ENV=production
+USER node
+CMD ["node", "server.mjs"]

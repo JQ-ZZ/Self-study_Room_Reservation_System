@@ -253,6 +253,10 @@
 <div class="toast" id="toast"></div>
 
 <script>
+document.addEventListener('qixue-context-request', e => {
+  e.detail.context = JSON.stringify({module:'m2', room_id:document.getElementById('f-room')?.value,
+    start:document.getElementById('f-start')?.value, end:document.getElementById('f-end')?.value});
+});
 const integrated = location.pathname.startsWith("/m2/");
 const state = {
   token: localStorage.getItem("m2_token") || "",

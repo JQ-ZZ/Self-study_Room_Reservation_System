@@ -104,6 +104,21 @@ def assign(tid: str, p: Assign, request: Request, user=Depends(require('tickets:
         return ticket_view(db, ticket)
 
 
+@router.post('/tickets/{tid}/cancel')
+def cancel(tid: str, request: Request, user=Depends(current_user)):
+    with request.app.state.sessions.begin() as db:
+        ticket = visible_ticket(db, tid, user)
+        if ticket.reporter_id != user.id:
+            raise HTTPException(403, '只有报修人可以取消工单')
+        expect(ticket, 'pending')
+        if ticket.assignee_id is not None:
+            raise HTTPException(409, '已派单工单不能取消')
+        ticket.state = 'cancelled'
+        record(db, ticket, user.id, 'cancelled', '报修人取消了尚未派单的工单', request.app.state.clock())
+        db.flush()
+        return ticket_view(db, ticket)
+
+
 @router.post('/tickets/{tid}/complete')
 def complete(tid: str, p: Note, request: Request, user=Depends(require('tickets:repair'))):
     with request.app.state.sessions.begin() as db:

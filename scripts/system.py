@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -79,10 +80,23 @@ def initialize(env):
         engine.dispose()
 
 
-def start(env, directory, ports=(8000, 8080, 8001), check=False):
+def start(env, directory, ports=(8000, 8080, 8001), check=False, assistant=False):
     import httpx
     import socket
-    for port in ports:
+    if assistant:
+        node = shutil.which('node')
+        if not node or not (ROOT / 'agent/node_modules/@deepseek-ai/dsh-tools').exists():
+            raise RuntimeError('请先安装 Node.js 24 并执行 npm ci --prefix agent')
+        env = env.copy()
+        private = ROOT / '.runtime/assistant.env'
+        if private.exists():
+            for line in private.read_text(encoding='utf-8-sig').splitlines():
+                key, sep, value = line.partition('=')
+                if sep and key in ('DEEPSEEK_API_KEY', 'DEEPSEEK_MODEL'):
+                    env[key] = value.strip()
+        env.update(ASSISTANT_RUNTIME_URL='http://127.0.0.1:8090',
+                   QIXUE_API_URL=f'http://127.0.0.1:{ports[2]}', HOST='127.0.0.1', PORT='8090')
+    for port in (*ports, *([8090] if assistant else [])):
         with socket.socket() as sock:
             try:
                 sock.bind(('127.0.0.1', port))
@@ -90,6 +104,11 @@ def start(env, directory, ports=(8000, 8080, 8001), check=False):
                 raise RuntimeError(f'端口 {port} 已被占用，请先确认已有服务；未停止任何已有进程') from exc
     processes, streams = [], []
     try:
+        if assistant:
+            stream = (Path(directory) / 'assistant.log').open('a', encoding='utf-8')
+            streams.append(stream)
+            processes.append(subprocess.Popen([node, 'agent/server.mjs'], cwd=ROOT, env=env,
+                stdout=stream, stderr=stream, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0))
         for index, entry in enumerate(('m1_demo.app:app', 'app.main:app', 'm3.app:create_app')):
             interpreter = str(python_path('.venv-m2')) if index == 1 else sys.executable
             command = [interpreter, '-m', 'uvicorn', entry, '--host', '127.0.0.1', '--port', str(ports[index])]
@@ -114,10 +133,10 @@ def start(env, directory, ports=(8000, 8080, 8001), check=False):
                     time.sleep(.5)
                 else:
                     raise RuntimeError('服务启动超时，请检查日志')
-        print(f'三个服务已就绪。统一入口：http://127.0.0.1:{ports[2]}', flush=True)
+        print(f'业务服务已就绪。统一入口：http://127.0.0.1:{ports[2]}' + ('；助手入口：/assistant' if assistant else ''), flush=True)
         if check:
             return
-        print('保持本窗口运行。按 Ctrl+C 仅停止本次启动的三个进程。', flush=True)
+        print('保持本窗口运行。按 Ctrl+C 仅停止本次启动的进程。', flush=True)
         while all(p.poll() is None for p in processes):
             time.sleep(1)
         raise RuntimeError('一个服务意外退出，正在清理本次启动的其余服务，请查看日志')
@@ -141,6 +160,7 @@ def main():
     parser = argparse.ArgumentParser(description='统一系统管理')
     parser.add_argument('command', choices=('init', 'migrate', 'start', 'docker-env'))
     parser.add_argument('--data-dir', type=Path, default=ROOT / '.runtime')
+    parser.add_argument('--assistant', action='store_true', help='同时启动官方 DSH 业务助手')
     args = parser.parse_args()
     directory = args.data_dir.resolve()
     env = environment(directory)
@@ -153,7 +173,7 @@ def main():
     elif args.command == 'migrate':
         migrate(env)
     else:
-        start(env, directory)
+        start(env, directory, assistant=args.assistant)
 
 
 if __name__ == '__main__':

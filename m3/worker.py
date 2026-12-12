@@ -62,12 +62,12 @@ def sync_once(app):
 def escalate_once(app):
     t = app.state.clock()
     with app.state.sessions() as db:
-        ids = list(db.scalars(select(Ticket.id).where(Ticket.state != 'closed', Ticket.escalated.is_(False), Ticket.due <= t)))
+        ids = list(db.scalars(select(Ticket.id).where(Ticket.state.notin_(['closed', 'cancelled']), Ticket.escalated.is_(False), Ticket.due <= t)))
     for tid in ids:
         try:
             with app.state.sessions.begin() as db:
                 ticket = db.get(Ticket, tid)
-                if ticket.escalated or ticket.state == 'closed' or ticket.due > t:
+                if ticket.escalated or ticket.state in ('closed', 'cancelled') or ticket.due > t:
                     continue
                 ticket.escalated = True
                 # 乐观锁先于事件写入，保证多个 worker 只升级一次。

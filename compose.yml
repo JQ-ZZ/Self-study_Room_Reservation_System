@@ -50,6 +50,7 @@ services:
       M3_M1_SERVICE_TOKEN: ${M1_SERVICE_TOKEN_M3:?请先生成容器配置}
       M3_SERVICE_TOKEN_M1: ${M1_COMMON_SERVICE_TOKEN:?请先生成容器配置}
       M3_SERVICE_TOKEN_M2: ${M2_COMMON_SERVICE_TOKEN:?请先生成容器配置}
+      ASSISTANT_RUNTIME_URL: http://assistant:8090
     ports: ["127.0.0.1:8001:8001"]
     volumes: [m3-data:/data]
     healthcheck:
@@ -57,6 +58,24 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    restart: unless-stopped
+  assistant:
+    build:
+      context: .
+      target: assistant
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:24-slim}
+    environment:
+      QIXUE_API_URL: http://m3:8001
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+      ASSISTANT_MAX_CONCURRENCY: "4"
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8090/health').then(r=>{if(!r.ok)process.exit(1)})"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 768m
     restart: unless-stopped
 volumes:
   m1-data:

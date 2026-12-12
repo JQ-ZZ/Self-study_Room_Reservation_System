@@ -181,3 +181,79 @@ ssh -i .runtime/deploy/id_ed25519 -o UserKnownHostsFile=.runtime/deploy/known_ho
 首次部署后需在对应 m3 容器内交互创建管理员，密码不写入工作流日志：
 docker exec -it selfstudy-production-m3-1 python -m m3.manage create-user --username admin --name 管理员 --role admin
 测试环境容器名为 selfstudy-staging-m3-1。已有管理员时无需重复创建。
+
+八、自然语言业务助手（官方 DSH + 网页）
+
+31. 安装 Node.js 24（至少 24.11.0），在仓库根目录验证并安装锁定依赖：
+
+node --version
+npm.cmd ci --prefix agent --registry=https://registry.npmmirror.com
+npm.cmd test --prefix agent
+
+32. 本地私密配置：用编辑器创建 .runtime/assistant.env，保存以下两项。
+DEEPSEEK_API_KEY 填你的真实官方 API Key；不要提交 Git，不要发到聊天或截图中。
+
+DEEPSEEK_API_KEY=在本地编辑器中填写
+DEEPSEEK_MODEL=deepseek-flash
+
+33. 完成前文 Python 依赖和初始化后，先执行新增数据库迁移：
+
+.\.venv\Scripts\python.exe scripts\system.py migrate
+
+如果旧的本地启动窗口仍在运行，请在该窗口按 Ctrl+C，再执行：
+
+.\.venv\Scripts\python.exe scripts\system.py start --assistant
+
+此命令启动 M1、M2、M3 和仅监听本机 8090 的 DSH 助手，统一入口仍为 http://127.0.0.1:8001 。
+独立助手：http://127.0.0.1:8001/assistant 。三模块页面右下角均有“栖学助手”。
+Ctrl+C 仅结束本次命令创建的进程；不会删除数据库。
+密钥未配置或额度不足时助手会提示不可用，原有业务页面继续工作。
+
+34. 使用方式：以任一业务账号登录，查询直接执行；缺少时间、教室或目标时先补充信息。
+预约、申请、审批、报修等写操作需要点击“确认提交”，有效期为 10 分钟。
+每张卡片只能提交一次；取消或生成替代提案后旧卡片不能提交。
+执行结果未知时先查询业务记录，不重复点击或重新提交。
+报修取消仅允许报修人取消本人尚未派单的工单，工单工作台也提供对应按钮。
+
+35. 官方 DSH 插件演示（可选，与网页共用同一业务插件）：
+
+npm.cmd install --prefix .runtime/dsh-cli --save-exact @deepseek-ai/dsh@0.0.1-rc.5 --registry=https://registry.npmmirror.com
+.\.venv\Scripts\python.exe scripts\assistant_plugin.py --check
+.\.venv\Scripts\python.exe scripts\assistant_plugin.py --url http://127.0.0.1:8001
+
+按终端提示输入本人业务账号、密码，打开官方 DSH 打印的本机 Web 地址。
+模型密钥从步骤 32 的私密配置读取；可在官方 DSH 的模型设置中选择可用的 DeepSeek 模型。
+插件会话只允许业务工具。写操作产生确认链接，需要在业务网站以同一账号登录并手动确认。
+不要把确认链接中的相对路径直接打开到 DSH 域名，应在业务网站地址下打开，例如 http://127.0.0.1:8001/assistant?intent=实际编号。
+退出插件启动命令会注销本次插件业务会话；尚未确认的提案随之不能执行。
+插件配置自动生成到 .runtime，不向仓库写入凭据。
+
+36. Docker 启动助手：
+
+docker compose --env-file .runtime/compose.env --env-file .runtime/assistant.env config --quiet
+docker compose --env-file .runtime/compose.env --env-file .runtime/assistant.env up -d --build --wait
+
+国内拉取 node 基础镜像超时时，可在当前 PowerShell 设置镜像后再执行上述构建：
+$env:NODE_IMAGE='m.daocloud.io/docker.io/library/node:24-slim'
+镜像服务说明：https://github.com/DaoCloud/public-image-mirror
+助手容器不映射公网端口，浏览器只能通过 M3 的已登录接口使用它。
+
+37. 验证：
+
+.\.venv\Scripts\python.exe -m pytest tests tests_m3 -q
+.\.venv\Scripts\python.exe scripts\integration_check.py
+.\.venv\Scripts\python.exe -m m3.check_mutations bypass-assistant-permission
+
+集成测试使用独立临时数据库，包含官方 DSH 插件真实 HTTP 调用。
+需要验证真实模型时，先完成步骤 32，再显式执行以下命令（会产生少量 API 费用）：
+$env:INTEGRATION_LIVE_MODEL='1'
+.\.venv\Scripts\python.exe scripts\integration_check.py
+Remove-Item Env:INTEGRATION_LIVE_MODEL
+该测试验证真实查询、信息不足追问、写前确认及重复确认保护，业务写入仅在隔离测试数据库中发生。
+浏览器验收需安装 m3/requirements-ui.txt 并准备 Chromium 或 Edge，显式设置 M3_BROWSER_TEST=1；截图在 .runtime/assistant-evidence。
+本地测试通过不等于真实模型或生产上线已验收，仍须配置真实密钥并走测试环境和生产人工审批。
+
+38. 远程发布沿用步骤 26—30：发布包新增 assistant 镜像，校验四个服务的同一 Git SHA。
+在服务器 staging/service.env、production/service.env 中分别私密配置 DEEPSEEK_API_KEY 与 DEEPSEEK_MODEL；不要把文件内容输出到日志。
+此版本添加 c0002 迁移，保留原业务数据。不能直接回滚到只支持 c0001 的旧代码；同为 c0002 的已验证版本可按原流程回滚。
+CI 验证插件和业务接口，不在普通 PR 中使用真实模型密钥或产生模型费用。

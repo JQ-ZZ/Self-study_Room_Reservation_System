@@ -11,3 +11,4 @@
 **/.env
 docs
 .vscode
+**/node_modules

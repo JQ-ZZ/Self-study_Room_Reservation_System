@@ -47,7 +47,9 @@ jobs:
           .venv/bin/python -m pip install -r m3/requirements-ui.txt
           .venv/bin/python -m playwright install --with-deps chromium
           .venv/bin/python -m pytest tests_m3/browser/test_assistant_ui.py -q
-      - name: 三模块真实 HTTP 集成与故障恢复
+      - name: 三模块真实 HTTP、统一入口浏览器与故障恢复
+        env:
+          INTEGRATION_BROWSER: "1"
         run: .venv/bin/python scripts/integration_check.py
       - name: 关键测试故障注入
         run: |

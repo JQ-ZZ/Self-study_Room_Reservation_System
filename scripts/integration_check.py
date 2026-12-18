@@ -143,7 +143,8 @@ def main():
                         page.screenshot(path=str(run_dir / f'm{index + 1}-page.png'), full_page=True)
                         check(f'M{index + 1} 统一登录后页面初始化无 JS 异常', not errors)
                         if index == 0:
-                            assert page.locator('#identity').is_hidden()
+                            # 助手组件的 Shadow DOM 也有 #identity，只检查 M1 的演示身份下拉框。
+                            assert page.locator('select#identity').is_hidden()
                             assert page.locator('.seat').count() == 24
                             page.locator('[data-seat="1"]').click()
                             page.locator('#confirm-book').click()

@@ -89,6 +89,17 @@ def snapshot(data, destination):
     return result
 
 
+class ReleaseCommandTimeout(RuntimeError):
+    """服务器侧的 Docker 子进程超过时间预算。"""
+
+
+def run_docker(command, *, phase, timeout, **kwargs):
+    try:
+        return subprocess.run(command, check=True, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired:
+        raise ReleaseCommandTimeout(f'服务器端 {phase} 超时（{timeout}s）') from None
+
+
 class Deployer:
     keep_releases = 3
     keep_backups = 5
@@ -117,9 +128,12 @@ class Deployer:
             (self.data / module).mkdir(parents=True, exist_ok=True)
 
     def compose(self, sha, *args):
-        return subprocess.run(['docker', 'compose', '--project-name', f'selfstudy-{self.environment}',
+        action = args[0]
+        timeout = {'stop': 120, 'up': 300}.get(action, 60)
+        return run_docker(['docker', 'compose', '--project-name', f'selfstudy-{self.environment}',
             '--env-file', str(self.secrets), '-f', str(self.root / 'releases' / sha / 'compose.release.yml'), *args],
-            env={**os.environ, 'RELEASE_SHA': sha, 'DATA_ROOT': str(self.data), 'APP_PORT': str(self.port)}, check=True)
+            phase=f'docker compose {action}', timeout=timeout,
+            env={**os.environ, 'RELEASE_SHA': sha, 'DATA_ROOT': str(self.data), 'APP_PORT': str(self.port)})
 
     def verify(self, sha):
         # 从统一网关容器检查三服务，不把内部端口公开暴露。
@@ -139,6 +153,8 @@ class Deployer:
                         raise RuntimeError('健康检查失败')
                 self.compose(sha, 'exec', '-T', 'm3', 'python', '-c', script)
                 return
+            except ReleaseCommandTimeout:
+                raise
             except (OSError, subprocess.CalledProcessError, ValueError, RuntimeError):
                 time.sleep(2)
         raise RuntimeError('发布后健康检查或三模块版本验证超时')
@@ -169,7 +185,8 @@ class Deployer:
         previous = old.get('current')
         destination = self.root / 'releases' / sha
         manifest = unpack(archive, destination, sha)
-        subprocess.run(['docker', 'load', '-i', str(destination / 'images.tar')], check=True)
+        run_docker(['docker', 'load', '-i', str(destination / 'images.tar')],
+                   phase='docker load', timeout=600)
         self.compose(sha, 'config', '--quiet')
         if previous:
             self.compose(previous, 'stop')

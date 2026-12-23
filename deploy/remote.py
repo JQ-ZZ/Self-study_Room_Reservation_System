@@ -8,8 +8,19 @@ import subprocess
 import tempfile
 
 
-def run(args):
-    subprocess.run(args, check=True)
+def run(args, *, phase, timeout):
+    try:
+        subprocess.run(args, check=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f'{phase}超时（{timeout}s）；无法确认远端最终状态，请先核对再重试'
+        ) from None
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 255:
+            raise RuntimeError(
+                f'{phase}：SSH/SCP 会话失败（退出码 255），请检查连接、传输或身份验证'
+            ) from None
+        raise
 
 
 def main():
@@ -38,20 +49,24 @@ def main():
         key.chmod(0o600)
         hosts.write_text(os.environ['DEPLOY_KNOWN_HOSTS'].strip() + '\n', encoding='utf-8')
         options = ['-i', str(key), '-o', f'UserKnownHostsFile={hosts}', '-o', 'StrictHostKeyChecking=yes',
-                   '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes']
+                   '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
+                   '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=15',
+                   '-o', 'ServerAliveCountMax=3']
         ssh = ['ssh', *options, '-p', ssh_port, destination]
         scp = ['scp', *options, '-P', ssh_port]
         inbox = f'{root}/incoming/{args.environment}/{args.sha}'
-        run([*ssh, shlex.join(['mkdir', '-p', inbox])])
-        run([*scp, str(Path(__file__).with_name('release.py')), f'{destination}:{inbox}/release.py'])
+        run([*ssh, shlex.join(['mkdir', '-p', inbox])], phase='创建远端收件目录', timeout=60)
+        run([*scp, str(Path(__file__).with_name('release.py')), f'{destination}:{inbox}/release.py'],
+            phase='上传发布脚本', timeout=600)
         if args.operation == 'deploy':
-            run([*scp, args.archive, f'{destination}:{inbox}/release.tar'])
+            run([*scp, args.archive, f'{destination}:{inbox}/release.tar'], phase='上传发布包', timeout=600)
         command = ['python3', f'{inbox}/release.py', args.operation, '--root', root,
                    '--environment', args.environment, '--port', app_port, '--sha', args.sha]
         if args.operation == 'deploy':
             command += ['--archive', f'{inbox}/release.tar']
-        run([*ssh, shlex.join(command)])
-        run([*scp, f'{destination}:{root}/{args.environment}/last-result.json', 'deployment-result.json'])
+        run([*ssh, shlex.join(command)], phase='等待远端执行', timeout=900)
+        run([*scp, f'{destination}:{root}/{args.environment}/last-result.json', 'deployment-result.json'],
+            phase='取回发布结果', timeout=60)
 
 
 if __name__ == '__main__':
